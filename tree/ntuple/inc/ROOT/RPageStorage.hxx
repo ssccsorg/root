@@ -52,9 +52,11 @@ class RNTupleModel;
 
 namespace Internal {
 
-class RColumn;
+class RPageSink;
 class RWriteColumn;
 struct RNTupleModelChangeset;
+
+void CallInitImplOn(RPageSink &sink, RNTupleModel &model);
 
 // clang-format off
 /**
@@ -113,6 +115,8 @@ inheriting from RPagePersistentSink.
 */
 // clang-format on
 class RPageSink {
+   friend void CallInitImplOn(RPageSink &sink, RNTupleModel &model);
+
 public:
    using Callback_t = std::function<void(RPageSink &)>;
 
@@ -129,7 +133,7 @@ private:
 protected:
    ROOT::Experimental::Detail::RNTupleMetrics fMetrics;
    RPageAllocatorHeap fPageAllocator;
-   /// Flag if sink was initialized
+   /// Set after the first call to UpdateSchema() or InitFromDescriptor()
    bool fIsInitialized = false;
 
    /// Helper for streaming a page. This is commonly used in derived, concrete page sinks. Note that if
@@ -209,31 +213,46 @@ public:
    ROOT::Experimental::Detail::RNTupleMetrics &GetMetrics() { return fMetrics; }
    /// Return the RNTupleDescriptor being constructed.
    virtual const ROOT::RNTupleDescriptor &GetDescriptor() const = 0;
+   virtual ROOT::NTupleSize_t GetNCommittedEntries() const = 0;
 
    // Used in the buffered sink for parallel page compression
    virtual void SetTaskScheduler(RNTupleTaskScheduler *) {}
 
-   /// Physically creates the storage container to hold the ntuple (e.g., a keys a TFile or an S3 bucket)
-   /// Init() associates column handles to the columns referenced by the model
-   void Init(RNTupleModel &model)
-   {
-      if (fIsInitialized) {
-         throw RException(R__FAIL("already initialized"));
-      }
-      InitImpl(model);
-      fIsInitialized = true;
-   }
-
    /// Seal a page using the provided info.
    static RSealedPage SealPage(const RSealPageConfig &config);
 
-   /// Add a column belonging to a certain field to the descriptor and return its on-disk ID
-   virtual DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column) = 0;
-
+   /// Physically creates the storage container to hold the ntuple (e.g., a keys a TFile or an S3 bucket)
+   /// Init() associates column handles to the columns referenced by the model
+   void Init(RNTupleModel &model);
    /// Incorporate incremental changes to the model into the ntuple descriptor. This happens, e.g. if new fields were
    /// added after the initial call to `RPageSink::Init(RNTupleModel &)`.
    /// `firstEntry` specifies the global index for the first stored element in the added columns.
-   virtual void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry) = 0;
+   void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry);
+
+   /// Prepare for new fields and columns to be committed
+   virtual void BeginSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &changeset) = 0;
+   /// Create a field descriptor builder with an assigned field ID. The rest of the information is to
+   /// be filled. The field builder must be returned to the sink through CommitField() or CommitProjectedField()
+   /// before another call to the page sink.
+   virtual RFieldDescriptorBuilder NewField() = 0;
+   /// Add the given field to the descriptor. The field ID of the passed descriptor must be the one set in the
+   /// descriptor builder returned from NewField().
+   virtual void CommitField(RFieldDescriptor fieldDesc) = 0;
+   /// Add the given field as a projection of the source field, which must have been added earlier including
+   /// its columns. This will also take care of creating the alias columns.
+   virtual void CommitProjectedField(DescriptorId_t sourceFieldId, RFieldDescriptor fieldDesc) = 0;
+   /// Create a column descriptor builder with a logical and physical column ID. The rest of the information is to
+   /// be filled. The column builder must be returned to the sink through CommitColumn() before another call to
+   /// NewColumn().
+   virtual RColumnDescriptorBuilder NewColumn() = 0;
+   /// Add the given column to the descriptor.
+   virtual void CommitColumn(RColumnDescriptor columnDesc) = 0;
+   /// Finish a round of schema updates and adjust the internal data structures
+   virtual void CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &changeset) = 0;
+
+   /// Called by Init(), writes the header to disk
+   virtual void CommitHeader() = 0;
+
    /// Adds an extra type information record to schema. The extra type information will be written to the
    /// extension header. The information in the record will be merged with the existing information, e.g.
    /// duplicate streamer info records will be removed. This method is called by the "on commit dataset" callback
@@ -321,6 +340,9 @@ private:
    ROOT::NTupleSize_t fNPagesInGroup = 0;
    /// Used to calculate the number of entries in the current cluster
    ROOT::NTupleSize_t fPrevClusterNEntries = 0;
+   /// Counts the number of added physical columns in the current schema update
+   /// (since the last BeginSchemaUpdate() call)
+   ROOT::NTupleSize_t fNPhysicalColumnsInSchemaUpdate = 0;
    /// Keeps track of the number of elements in the currently open cluster. Indexed by column id.
    std::vector<ROOT::RClusterDescriptor::RColumnRange> fOpenColumnRanges;
    /// Keeps track of the written pages in the currently open cluster. Indexed by column id.
@@ -350,7 +372,7 @@ protected:
    };
    std::unique_ptr<RCounters> fCounters;
 
-   /// Updates the descriptor and calls InitImpl() that handles the backend-specific details (file, DAOS, etc.)
+   /// Initializes the descriptor
    void InitImpl(RNTupleModel &model) final;
 
    virtual RNTupleLocator
@@ -398,13 +420,20 @@ public:
    static std::unique_ptr<RPageSink> Create(std::string_view ntupleName, std::string_view location,
                                             const ROOT::RNTupleWriteOptions &options = ROOT::RNTupleWriteOptions());
 
-   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column) final;
+   void BeginSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &changeset) final;
+   RFieldDescriptorBuilder NewField() final;
+   void CommitField(RFieldDescriptor fieldDesc) final;
+   void CommitProjectedField(DescriptorId_t sourceFieldId, RFieldDescriptor fieldDesc) final;
+   RColumnDescriptorBuilder NewColumn() final;
+   void CommitColumn(RColumnDescriptor columnDesc) final;
+   void CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &changeset) override;
+
+   void CommitHeader() final;
 
    const ROOT::RNTupleDescriptor &GetDescriptor() const final { return fDescriptorBuilder.GetDescriptor(); }
 
-   ROOT::NTupleSize_t GetNCommittedEntries() const { return fPrevClusterNEntries; }
+   ROOT::NTupleSize_t GetNCommittedEntries() const final { return fPrevClusterNEntries; }
 
-   void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry) override;
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &extraTypeInfo) final;
 
    /// Initialize sink based on an existing descriptor and fill into the descriptor builder, optionally copying over
@@ -828,8 +857,9 @@ public:
    }
 
    // Get the on-disk of the given column and make it part of the set of active columns
-   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column);
-   void DropColumn(const ROOT::Internal::RColumn &column);
+   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, std::uint32_t columnIndex, std::uint16_t representationIndex,
+                            const RColumnElementBase::RIdentifier &elementIdentifier);
+   void DropColumn(DescriptorId_t physicalColumnId, const RColumnElementBase::RIdentifier &elementIdentifier);
 
    /// Loads header and footer without decompressing or deserializing them. This can be used to asynchronously open
    /// a file in the background. The method is idempotent and it is called as a first step in `Attach()`.

@@ -46,7 +46,6 @@
 
 using ROOT::Internal::RClusterDescriptorBuilder;
 using ROOT::Internal::RClusterGroupDescriptorBuilder;
-using ROOT::Internal::RColumn;
 using ROOT::Internal::RColumnDescriptorBuilder;
 using ROOT::Internal::RColumnElementBase;
 using ROOT::Internal::RExtraTypeInfoDescriptorBuilder;
@@ -160,19 +159,20 @@ ROOT::Internal::RPageSource::Create(std::string_view ntupleName, std::string_vie
    return std::make_unique<ROOT::Internal::RPageSourceFile>(ntupleName, location, options);
 }
 
-ROOT::DescriptorId_t ROOT::Internal::RPageSource::AddColumn(ROOT::DescriptorId_t fieldId, const RColumn &column)
+ROOT::DescriptorId_t ROOT::Internal::RPageSource::AddColumn(DescriptorId_t fieldId, std::uint32_t columnIndex,
+                                                            std::uint16_t representationIndex,
+                                                            const RColumnElementBase::RIdentifier &elementIdentifier)
 {
-   R__ASSERT(fieldId != ROOT::kInvalidDescriptorId);
-   auto physicalId =
-      GetSharedDescriptorGuard()->FindPhysicalColumnId(fieldId, column.GetIndex(), column.GetRepresentationIndex());
+   auto physicalId = GetSharedDescriptorGuard()->FindPhysicalColumnId(fieldId, columnIndex, representationIndex);
    R__ASSERT(physicalId != ROOT::kInvalidDescriptorId);
-   fActivePhysicalColumns.Insert(physicalId, column.GetElement()->GetIdentifier());
+   fActivePhysicalColumns.Insert(physicalId, elementIdentifier);
    return physicalId;
 }
 
-void ROOT::Internal::RPageSource::DropColumn(const RColumn &column)
+void ROOT::Internal::RPageSource::DropColumn(DescriptorId_t physicalColumnId,
+                                             const RColumnElementBase::RIdentifier &elementIdentifier)
 {
-   fActivePhysicalColumns.Erase(column.GetOnDiskId(), column.GetElement()->GetIdentifier());
+   fActivePhysicalColumns.Erase(physicalColumnId, elementIdentifier);
 }
 
 void ROOT::Internal::RPageSource::SetEntryRange(const REntryRange &range)
@@ -1188,6 +1188,11 @@ bool ROOT::Internal::RWritePageMemoryManager::TryUpdate(RWriteColumn &column, st
 
 //------------------------------------------------------------------------------
 
+void ROOT::Internal::CallInitImplOn(RPageSink &sink, RNTupleModel &model)
+{
+   sink.InitImpl(model);
+}
+
 ROOT::Internal::RPageSink::RPageSink(std::string_view name, const ROOT::RNTupleWriteOptions &options)
    : fNTupleName(name), fOptions(options.Clone()), fWritePageMemoryManager(options.GetPageBufferBudget()), fMetrics("")
 {
@@ -1251,6 +1256,70 @@ ROOT::Internal::RPageSink::SealPage(const ROOT::Internal::RPage &page, const RCo
    return SealPage(config);
 }
 
+void ROOT::Internal::RPageSink::Init(RNTupleModel &model)
+{
+   InitImpl(model);
+
+   ROOT::Internal::RNTupleModelChangeset initialChangeset{model};
+
+   auto &fieldZero = ROOT::Internal::GetFieldZeroOfModel(model);
+   initialChangeset.fAddedFields.reserve(fieldZero.GetMutableSubfields().size());
+   for (auto f : fieldZero.GetMutableSubfields())
+      initialChangeset.fAddedFields.emplace_back(f);
+
+   auto &projectedFields = ROOT::Internal::GetProjectedFieldsOfModel(model);
+   projectedFields.GetFieldZero().SetOnDiskId(0);
+   initialChangeset.fAddedProjectedFields.reserve(projectedFields.GetFieldZero().GetMutableSubfields().size());
+   for (auto f : projectedFields.GetFieldZero().GetMutableSubfields())
+      initialChangeset.fAddedProjectedFields.emplace_back(f);
+
+   UpdateSchema(initialChangeset, 0U);
+
+   CommitHeader();
+}
+
+void ROOT::Internal::RPageSink::UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset,
+                                             ROOT::NTupleSize_t firstEntry)
+{
+   if (fIsInitialized) {
+      for (const auto &field : changeset.fAddedFields) {
+         if (field->GetStructure() == ENTupleStructure::kStreamer) {
+            throw ROOT::RException(R__FAIL("a Model cannot be extended with Streamer fields"));
+         }
+      }
+   }
+   R__ASSERT(firstEntry >= GetNCommittedEntries());
+
+   BeginSchemaUpdate(changeset);
+
+   for (auto f : changeset.fAddedFields) {
+      // ConnectPageSink issues in turn calls to `NewColumn()/CommitColumn()`
+      ROOT::Internal::CallConnectPageSinkOnField(*f, *this, firstEntry);
+      for (auto &descendant : *f)
+         ROOT::Internal::CallConnectPageSinkOnField(descendant, *this, firstEntry);
+   }
+
+   auto addProjectedField = [&](ROOT::RFieldBase &f) {
+      auto fieldBuilder = NewField();
+      f.SetOnDiskId(fieldBuilder.GetFieldId());
+      FillDescriptorFromField(f, fieldBuilder);
+
+      const auto sourceFieldId =
+         ROOT::Internal::GetProjectedFieldsOfModel(changeset.fModel).GetSourceField(&f)->GetOnDiskId();
+
+      CommitProjectedField(sourceFieldId, fieldBuilder.MoveDescriptor().Unwrap());
+   };
+   for (auto f : changeset.fAddedProjectedFields) {
+      addProjectedField(*f);
+      for (auto &descendant : *f)
+         addProjectedField(descendant);
+   }
+
+   CommitSchemaUpdate(changeset);
+
+   fIsInitialized = true;
+}
+
 ROOT::Internal::RNTupleLink ROOT::Internal::RPageSink::CommitDataset()
 {
    for (const auto &cb : fOnDatasetCommitCallbacks)
@@ -1309,37 +1378,9 @@ ROOT::Internal::RPagePersistentSink::RPagePersistentSink(std::string_view name,
 
 ROOT::Internal::RPagePersistentSink::~RPagePersistentSink() {}
 
-ROOT::DescriptorId_t ROOT::Internal::RPagePersistentSink::AddColumn(ROOT::DescriptorId_t fieldId, const RColumn &column)
+void ROOT::Internal::RPagePersistentSink::BeginSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &changeset)
 {
-   auto columnId = fDescriptorBuilder.GetDescriptor().GetNPhysicalColumns();
-   RColumnDescriptorBuilder columnBuilder;
-   columnBuilder.LogicalColumnId(columnId)
-      .PhysicalColumnId(columnId)
-      .FieldId(fieldId)
-      .BitsOnStorage(column.GetBitsOnStorage())
-      .ValueRange(column.GetValueRange())
-      .Type(column.GetType())
-      .Index(column.GetIndex())
-      .RepresentationIndex(column.GetRepresentationIndex())
-      .FirstElementIndex(column.ForWriting()->GetFirstElementIndex());
-   // For late model extension, we assume that the primary column representation is the active one for the
-   // deferred range. All other representations are suppressed.
-   if (column.ForWriting()->GetFirstElementIndex() > 0 && column.GetRepresentationIndex() > 0)
-      columnBuilder.SetSuppressedDeferred();
-   fDescriptorBuilder.AddColumn(columnBuilder.MoveDescriptor().Unwrap());
-   return columnId;
-}
-
-void ROOT::Internal::RPagePersistentSink::UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset,
-                                                       ROOT::NTupleSize_t firstEntry)
-{
-   if (fIsInitialized) {
-      for (const auto &field : changeset.fAddedFields) {
-         if (field->GetStructure() == ENTupleStructure::kStreamer) {
-            throw ROOT::RException(R__FAIL("a Model cannot be extended with Streamer fields"));
-         }
-      }
-   }
+   assert(fNPhysicalColumnsInSchemaUpdate == 0);
 
    const auto &descriptor = fDescriptorBuilder.GetDescriptor();
 
@@ -1360,54 +1401,70 @@ void ROOT::Internal::RPagePersistentSink::UpdateSchema(const ROOT::Internal::RNT
       }
       fDescriptorBuilder.ShiftAliasColumns(nNewPhysicalColumns);
    }
+}
 
-   auto addField = [&](ROOT::RFieldBase &f) {
-      auto fieldId = descriptor.GetNFields();
-      fDescriptorBuilder.AddField(f, fieldId);
-      fDescriptorBuilder.AddFieldLink(f.GetParent()->GetOnDiskId(), fieldId);
-      f.SetOnDiskId(fieldId);
-      ROOT::Internal::CallConnectPageSinkOnField(f, *this, firstEntry); // issues in turn calls to `AddColumn()`
-   };
-   auto addProjectedField = [&](ROOT::RFieldBase &f) {
-      auto fieldId = descriptor.GetNFields();
-      auto sourceFieldId =
-         ROOT::Internal::GetProjectedFieldsOfModel(changeset.fModel).GetSourceField(&f)->GetOnDiskId();
-      fDescriptorBuilder.AddField(f, fieldId);
-      fDescriptorBuilder.AddFieldLink(f.GetParent()->GetOnDiskId(), fieldId);
-      fDescriptorBuilder.AddFieldProjection(sourceFieldId, fieldId);
-      f.SetOnDiskId(fieldId);
-      for (const auto &source : descriptor.GetColumnIterable(sourceFieldId)) {
-         auto targetId = descriptor.GetNLogicalColumns();
-         RColumnDescriptorBuilder columnBuilder;
-         columnBuilder.LogicalColumnId(targetId)
-            .PhysicalColumnId(source.GetLogicalId())
-            .FieldId(fieldId)
-            .BitsOnStorage(source.GetBitsOnStorage())
-            .ValueRange(source.GetValueRange())
-            .Type(source.GetType())
-            .Index(source.GetIndex())
-            .RepresentationIndex(source.GetRepresentationIndex());
-         fDescriptorBuilder.AddColumn(columnBuilder.MoveDescriptor().Unwrap());
-      }
-   };
+ROOT::Internal::RFieldDescriptorBuilder ROOT::Internal::RPagePersistentSink::NewField()
+{
+   RFieldDescriptorBuilder fieldBuilder(fDescriptorBuilder.GetStringPool());
+   fieldBuilder.FieldId(fDescriptorBuilder.GetDescriptor().GetNFields());
+   return fieldBuilder;
+}
 
-   R__ASSERT(firstEntry >= fPrevClusterNEntries);
-   const auto nColumnsBeforeUpdate = descriptor.GetNPhysicalColumns();
-   for (auto f : changeset.fAddedFields) {
-      addField(*f);
-      for (auto &descendant : *f)
-         addField(descendant);
+void ROOT::Internal::RPagePersistentSink::CommitField(RFieldDescriptor fieldDesc)
+{
+   const auto fieldId = fieldDesc.GetId();
+   const auto parentId = fieldDesc.GetParentId();
+   fDescriptorBuilder.AddField(std::move(fieldDesc));
+   fDescriptorBuilder.AddFieldLink(parentId, fieldId);
+}
+
+void ROOT::Internal::RPagePersistentSink::CommitProjectedField(DescriptorId_t sourceFieldId, RFieldDescriptor fieldDesc)
+{
+   const auto fieldId = fieldDesc.GetId();
+   const auto parentId = fieldDesc.GetParentId();
+
+   fDescriptorBuilder.AddField(std::move(fieldDesc));
+   fDescriptorBuilder.AddFieldLink(parentId, fieldId);
+   fDescriptorBuilder.AddFieldProjection(sourceFieldId, fieldId);
+
+   const auto &desc = fDescriptorBuilder.GetDescriptor();
+   for (const auto &source : desc.GetColumnIterable(sourceFieldId)) {
+      const auto targetId = desc.GetNLogicalColumns();
+      RColumnDescriptorBuilder columnBuilder;
+      columnBuilder.LogicalColumnId(targetId)
+         .PhysicalColumnId(source.GetLogicalId())
+         .FieldId(fieldId)
+         .BitsOnStorage(source.GetBitsOnStorage())
+         .ValueRange(source.GetValueRange())
+         .Type(source.GetType())
+         .Index(source.GetIndex())
+         .RepresentationIndex(source.GetRepresentationIndex());
+      fDescriptorBuilder.AddColumn(columnBuilder.MoveDescriptor().Unwrap());
    }
-   for (auto f : changeset.fAddedProjectedFields) {
-      addProjectedField(*f);
-      for (auto &descendant : *f)
-         addProjectedField(descendant);
-   }
+}
+
+ROOT::Internal::RColumnDescriptorBuilder ROOT::Internal::RPagePersistentSink::NewColumn()
+{
+   const auto columnId = fDescriptorBuilder.GetDescriptor().GetNPhysicalColumns();
+   RColumnDescriptorBuilder columnBuilder;
+   columnBuilder.LogicalColumnId(columnId).PhysicalColumnId(columnId);
+   return columnBuilder;
+}
+
+void ROOT::Internal::RPagePersistentSink::CommitColumn(RColumnDescriptor columnDesc)
+{
+   fDescriptorBuilder.AddColumn(std::move(columnDesc));
+   fNPhysicalColumnsInSchemaUpdate++;
+}
+
+void ROOT::Internal::RPagePersistentSink::CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &)
+{
+   const auto &descriptor = fDescriptorBuilder.GetDescriptor();
 
    const auto nColumns = descriptor.GetNPhysicalColumns();
-   fOpenColumnRanges.reserve(fOpenColumnRanges.size() + (nColumns - nColumnsBeforeUpdate));
-   fOpenPageRanges.reserve(fOpenPageRanges.size() + (nColumns - nColumnsBeforeUpdate));
-   for (ROOT::DescriptorId_t i = nColumnsBeforeUpdate; i < nColumns; ++i) {
+   fOpenColumnRanges.reserve(fOpenColumnRanges.size() + fNPhysicalColumnsInSchemaUpdate);
+   fOpenPageRanges.reserve(fOpenPageRanges.size() + fNPhysicalColumnsInSchemaUpdate);
+   for (ROOT::DescriptorId_t i = nColumns - fNPhysicalColumnsInSchemaUpdate; i < nColumns; ++i) {
       ROOT::RClusterDescriptor::RColumnRange columnRange;
       columnRange.SetPhysicalColumnId(i);
       // We set the first element index in the current cluster to the first element that is part of a materialized page
@@ -1426,6 +1483,8 @@ void ROOT::Internal::RPagePersistentSink::UpdateSchema(const ROOT::Internal::RNT
    // header was already serialized, this has to be done manually as it is required for page list serialization.
    if (fSerializationContext.GetHeaderSize() > 0)
       fSerializationContext.MapSchema(descriptor, /*forHeaderExtension=*/true);
+
+   fNPhysicalColumnsInSchemaUpdate = 0;
 }
 
 void ROOT::Internal::RPagePersistentSink::UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &extraTypeInfo)
@@ -1440,22 +1499,16 @@ void ROOT::Internal::RPagePersistentSink::InitImpl(ROOT::RNTupleModel &model)
 {
    fDescriptorBuilder.SetNTuple(GetNTupleName(), model.GetDescription());
    fDescriptorBuilder.SetVersionForWriting();
-   const auto &descriptor = fDescriptorBuilder.GetDescriptor();
 
    auto &fieldZero = ROOT::Internal::GetFieldZeroOfModel(model);
-   fDescriptorBuilder.AddField(fieldZero, 0);
    fieldZero.SetOnDiskId(0);
-   auto &projectedFields = ROOT::Internal::GetProjectedFieldsOfModel(model);
-   projectedFields.GetFieldZero().SetOnDiskId(0);
+   fDescriptorBuilder.AddField(fieldZero, 0);
+   ROOT::Internal::GetProjectedFieldsOfModel(model).GetFieldZero().SetOnDiskId(0);
+}
 
-   ROOT::Internal::RNTupleModelChangeset initialChangeset{model};
-   initialChangeset.fAddedFields.reserve(fieldZero.GetMutableSubfields().size());
-   for (auto f : fieldZero.GetMutableSubfields())
-      initialChangeset.fAddedFields.emplace_back(f);
-   initialChangeset.fAddedProjectedFields.reserve(projectedFields.GetFieldZero().GetMutableSubfields().size());
-   for (auto f : projectedFields.GetFieldZero().GetMutableSubfields())
-      initialChangeset.fAddedProjectedFields.emplace_back(f);
-   UpdateSchema(initialChangeset, 0U);
+void ROOT::Internal::RPagePersistentSink::CommitHeader()
+{
+   const auto &descriptor = fDescriptorBuilder.GetDescriptor();
 
    fSerializationContext = RNTupleSerializer::SerializeHeader(nullptr, descriptor).Unwrap();
    auto buffer = MakeUninitArray<unsigned char>(fSerializationContext.GetHeaderSize());
