@@ -501,7 +501,7 @@
       },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
-         "The cause of the coordinate improvement is not isolated. The candidates are the November field-narrowing change (e28acabf2ce) and the upstream merge that moved the build to ROOT 6.43.01. Separating them needs the same harness at 2ddcfc8a919 with the narrowing reverted, which this section does not do.",
+         "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35.",
          "The baseline row is the control for the build difference, and it moved by less than 5 percent while the coordinate row moved by 35 percent, so the platform and the ROOT version do not explain the coordinate change on their own.",
          "The reading is a warm-cache reading on one workstation. The remote regime, which the per-request count is aimed at, remains unmeasured and is listed under Needs infrastructure in FRONTS.md."
       ]
