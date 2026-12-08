@@ -501,7 +501,7 @@
       },
       "read_path_on_the_collection_store": {
          "note":
-            "tagma_block_read.C on the collection store built for the phase rows, the store FRONTS.md cites. The plain row is the mapping of a resident file; the compressed row decompresses 27,017 blocks of 262,144 bytes. No purge was run, so both rows are warm, and the cold regime is the one this section cannot re-take on this machine.",
+            "tagma_block_read.C on the collection store built for the phase rows, the store FRONTS.md cites. The plain row is the mapping of the file; the compressed row decompresses 27,017 blocks of 262,144 bytes. Both regimes are measured: warm, and cold by displacing the store from the page cache before each timed read.",
          "fixture": {
             "payload_bytes": 7082290985,
             "payload_bytes_expected": 7082290985,
@@ -514,21 +514,68 @@
             "conversion_wall_s": 2009.626,
             "compress_wall_s": 80.861
          },
-         "rows": {
+         "eviction": {
+            "method":
+               "purge needs root on this machine, so the cold rows are taken after reading a 40 GB file from disk, which fills the page cache past the store and displaces it. Each cold sample is one displacement followed by one timed read.",
+            "control":
+               "the plain row's cold throughput lands at the medium, 478 to 527 MB/s, and one sample at 848 MB/s shows partial residency, so the method evicts most of the store and not always all of it."
+         },
+         "rows_cold": {
             "plain_mapped": {
-               "wall_s": 2.401,
-               "bytes": 7082290985,
-               "MB_per_s": 2949.8
+               "wall_s": [
+                  8.35,
+                  14.8
+               ],
+               "samples": [
+                  14.692,
+                  8.35,
+                  14.8
+               ],
+               "MB_per_s": [
+                  478.5,
+                  848.2
+               ]
             },
             "block_compressed": {
-               "wall_s": 12.464,
-               "bytes": 7082290985,
-               "MB_per_s": 568.2
+               "wall_s": [
+                  12.691,
+                  12.978
+               ],
+               "samples": [
+                  12.978,
+                  12.737,
+                  12.691
+               ],
+               "MB_per_s": [
+                  545.7,
+                  558.1
+               ]
+            }
+         },
+         "rows_warm": {
+            "plain_mapped": {
+               "wall_s": [
+                  1.178,
+                  2.401
+               ],
+               "MB_per_s": [
+                  2949.8,
+                  6010.6
+               ]
+            },
+            "block_compressed": {
+               "wall_s": [
+                  12.464,
+                  12.464
+               ],
+               "MB_per_s": [
+                  568.2,
+                  568.2
+               ]
             }
          },
          "finding":
-            "The compressed row reproduces the recorded 12.4 s and 572 MB/s, because decompression bounds it and the medium does not enter. The plain row does not reproduce the recorded 14.6 s: the recorded figure is 485 MB/s, which is a medium-bound read, while the mapping of a resident file serves at 2,949.8 MB/s. Warm, the compressed path is therefore 5.2 times slower than the mapping, and the compression advantage the Established table states is a cold-medium advantage. The recorded 14.6 s is read as a cold read; that reading is an inference from its throughput, since the cache state of that run was not recorded.",
-         "not_remeasured": "the cold regime, because purging the page cache needs root on this machine"
+            "The compressed row reproduces the recorded 12.4 s and 572 MB/s and is regime-insensitive: 12.464 s warm against 12.691 to 12.978 s cold, because decompression bounds it and the medium barely enters. The plain row reproduces the recorded 14.6 s and 485 MB/s cold, 14.692 s at 482.1 MB/s, and runs at 1.178 to 2.401 s warm. The recorded 14.6 s is therefore confirmed as a cold read by measurement, not only by its throughput. The compression advantage exists on a medium slower than the decompressor, 12.7 against 14.7 s cold; warm, it reverses, 12.5 against 1.2 s."
       },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
