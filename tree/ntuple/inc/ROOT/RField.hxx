@@ -134,6 +134,9 @@ public:
 /// Base class for fields that are subject to I/O customization rules. Used by the class field and the SoA field.
 class RRuleField : public RFieldBase {
 protected:
+   // The read rule function receives a pointer to the in-memory object
+   using RuleFunc_t = std::function<void(void *)>;
+
    // Information to read into the staging area a field that is used as an input to an I/O customization rule
    struct RStagingItem {
       /// The field used to read the on-disk data. The fields type may be different from the on-disk type as long
@@ -157,6 +160,9 @@ protected:
    TClass *fStagingClass = nullptr;
    std::unordered_map<std::string, RStagingItem> fStagingItems; ///< Lookup staging items by member name
 
+   /// List of functions to be called after reading a value
+   std::vector<RuleFunc_t> fRuleFuncs;
+
    RRuleField(std::string_view name, std::string_view type, TClass *classp, ROOT::ENTupleStructure structure);
 
    /// Returns the id of member 'name' in the class field given by 'fieldId', or kInvalidDescriptorId if no such
@@ -169,15 +175,19 @@ protected:
    /// that corresponds to the on-disk field.
    void PrepareStagingArea(const std::vector<const TSchemaRule *> &rules, const ROOT::RNTupleDescriptor &desc,
                            const ROOT::RFieldDescriptor &classFieldId);
-   /// Register post-read callback corresponding to a ROOT I/O customization rules.
+   /// Register post-read functions corresponding to a ROOT I/O customization rules.
    /// The sub object offset allows to apply the rule to a nested object within the passed target.
    /// This is used to execute rules on base classes and nested classes in a SoA field.
-   void AddReadCallbacksFromIORule(const TSchemaRule *rule, std::size_t subObjectOffset = 0);
+   void AddFuncsFromIORule(const TSchemaRule *rule, std::size_t subObjectOffset = 0);
+   /// Apply the I/O rules to the provided in-memory object
+   void InvokeRuleFuncs(void *target);
    /// Given the on-disk information from the page source, find all the I/O customization rules that apply
    /// to the class field at hand, to which the fieldDesc descriptor, if provided, must correspond.
    /// Fields may not have an on-disk representation (e.g., when inserted by schema evolution), in which case the passed
    /// field descriptor is nullptr.
    std::vector<const TSchemaRule *> FindRules(const ROOT::RFieldDescriptor *fieldDesc) const;
+
+   bool HasReadCallbacks() const final { return !fRuleFuncs.empty(); }
 };
 
 /// The field for a class with dictionary
@@ -372,11 +382,11 @@ class RCardinalityField : public RFieldBase {
 private:
    void GetCollectionInfo(ROOT::NTupleSize_t globalIndex, RNTupleLocalIndex *collectionStart, ROOT::NTupleSize_t *size)
    {
-      fPrincipalColumn->GetCollectionInfo(globalIndex, collectionStart, size);
+      fPrincipalColumn->ForReading()->GetCollectionInfo(globalIndex, collectionStart, size);
    }
    void GetCollectionInfo(RNTupleLocalIndex localIndex, RNTupleLocalIndex *collectionStart, ROOT::NTupleSize_t *size)
    {
-      fPrincipalColumn->GetCollectionInfo(localIndex, collectionStart, size);
+      fPrincipalColumn->ForReading()->GetCollectionInfo(localIndex, collectionStart, size);
    }
 
 protected:
@@ -436,15 +446,15 @@ public:
    RSimpleField &operator=(RSimpleField &&other) = default;
    ~RSimpleField() override = default;
 
-   T *Map(ROOT::NTupleSize_t globalIndex) { return fPrincipalColumn->Map<T>(globalIndex); }
-   T *Map(RNTupleLocalIndex localIndex) { return fPrincipalColumn->Map<T>(localIndex); }
+   T *Map(ROOT::NTupleSize_t globalIndex) { return fPrincipalColumn->ForReading()->Map<T>(globalIndex); }
+   T *Map(RNTupleLocalIndex localIndex) { return fPrincipalColumn->ForReading()->Map<T>(localIndex); }
    T *MapV(ROOT::NTupleSize_t globalIndex, ROOT::NTupleSize_t &nItems)
    {
-      return fPrincipalColumn->MapV<T>(globalIndex, nItems);
+      return fPrincipalColumn->ForReading()->MapV<T>(globalIndex, nItems);
    }
    T *MapV(RNTupleLocalIndex localIndex, ROOT::NTupleSize_t &nItems)
    {
-      return fPrincipalColumn->MapV<T>(localIndex, nItems);
+      return fPrincipalColumn->ForReading()->MapV<T>(localIndex, nItems);
    }
 
    size_t GetValueSize() const final { return sizeof(T); }
@@ -482,7 +492,7 @@ protected:
    {
       RNTupleLocalIndex collectionStart;
       ROOT::NTupleSize_t size;
-      fPrincipalColumn->GetCollectionInfo(globalIndex, &collectionStart, &size);
+      fPrincipalColumn->ForReading()->GetCollectionInfo(globalIndex, &collectionStart, &size);
       *static_cast<CardinalityType *>(to) = size;
    }
 
@@ -491,7 +501,7 @@ protected:
    {
       RNTupleLocalIndex collectionStart;
       ROOT::NTupleSize_t size;
-      fPrincipalColumn->GetCollectionInfo(localIndex, &collectionStart, &size);
+      fPrincipalColumn->ForReading()->GetCollectionInfo(localIndex, &collectionStart, &size);
       *static_cast<CardinalityType *>(to) = size;
    }
 
@@ -499,7 +509,7 @@ protected:
    {
       RNTupleLocalIndex collectionStart;
       ROOT::NTupleSize_t collectionSize;
-      fPrincipalColumn->GetCollectionInfo(bulkSpec.fFirstIndex, &collectionStart, &collectionSize);
+      fPrincipalColumn->ForReading()->GetCollectionInfo(bulkSpec.fFirstIndex, &collectionStart, &collectionSize);
 
       auto typedValues = static_cast<CardinalityType *>(bulkSpec.fValues);
       typedValues[0] = collectionSize;
@@ -509,8 +519,8 @@ protected:
       std::size_t nEntries = 1;
       while (nRemainingEntries > 0) {
          ROOT::NTupleSize_t nItemsUntilPageEnd;
-         auto offsets =
-            fPrincipalColumn->MapV<ROOT::Internal::RColumnIndex>(bulkSpec.fFirstIndex + nEntries, nItemsUntilPageEnd);
+         auto offsets = fPrincipalColumn->ForReading()->MapV<ROOT::Internal::RColumnIndex>(
+            bulkSpec.fFirstIndex + nEntries, nItemsUntilPageEnd);
          std::size_t nBatch = std::min(nRemainingEntries, nItemsUntilPageEnd);
          for (std::size_t i = 0; i < nBatch; ++i) {
             typedValues[nEntries + i] = offsets[i] - lastOffset;

@@ -22,8 +22,6 @@ if(NOT WIN32)
     src/TestStatistics/LikelihoodJob.h
   )
   list(APPEND EXTRA_LIBRARIES RooFitMultiProcess)
-  #FIXME: The ProcessTimer.h exposes json in its interface:
-  list(APPEND EXTRA_LIBRARIES nlohmann_json::nlohmann_json)
   list(APPEND EXTRA_DEPENDENCIES Minuit2)
 endif()
 
@@ -156,7 +154,6 @@ set(ROOFITCORE_HEADERS
   RooLinearCombination.h
   RooLinearVar.h
   RooLinkedList.h
-  RooLinkedListElem.h
   RooLinkedListIter.h
   RooListProxy.h
   RooMCStudy.h
@@ -356,7 +353,6 @@ ROOT_STANDARD_LIBRARY_PACKAGE(RooFitCore
     src/RooLinearCombination.cxx
     src/RooLinearVar.cxx
     src/RooLinkedList.cxx
-    src/RooLinkedListElem.cxx
     src/RooMCIntegrator.cxx
     src/RooMCStudy.cxx
     src/RooMappedCategory.cxx

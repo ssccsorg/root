@@ -51,7 +51,6 @@ ROOTTEST_ADD_TEST(testNameEndingWithcl
                   EXEC ./testNameEndingWithcl
                   FAILREGEX "unknown argument"
                   LABELS roottest regression cling)
-ROOT_SET_OUTPUT_DIRECTORIES(testNameEndingWithcl)
 
 if(MSVC)
     set(ERREF_FILE checkMissingSymbolExitCode_win32.eref)
@@ -79,4 +78,10 @@ if(NOT MSVC)
                     COPY_TO_BUILDDIR dupSymJIT.h
                     DEPENDS dupSymJIT
                     LABELS roottest regression cling)
+
 endif()
+
+ROOTTEST_ADD_TEST(excessiveUnloading
+                  MACRO excessiveUnloading.C
+                  PASSRC 0
+                  LABELS roottest regression cling)

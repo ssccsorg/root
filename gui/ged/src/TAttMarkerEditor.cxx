@@ -24,6 +24,7 @@ Implements GUI for editing marker attributes.
 #include "TGColorSelect.h"
 #include "TGNumberEntry.h"
 #include "TColor.h"
+#include "TVirtualX.h"
 #include "TGLabel.h"
 #include "TGSlider.h"
 #include "TCanvas.h"
@@ -101,7 +102,7 @@ TAttMarkerEditor::~TAttMarkerEditor()
 void TAttMarkerEditor::ConnectSignals2Slots()
 {
    fColorSelect->Connect("ColorSelected(Pixel_t)", "TAttMarkerEditor", this, "DoMarkerColor(Pixel_t)");
-   fColorSelect->Connect("AlphaColorSelected(ULong_t)", "TAttMarkerEditor", this, "DoMarkerAlphaColor(ULong_t)");
+   fColorSelect->Connect("AlphaColorSelected(ULongptr_t)", "TAttMarkerEditor", this, "DoMarkerAlphaColor(ULongptr_t)");
    fMarkerType->Connect("MarkerSelected(Style_t)", "TAttMarkerEditor", this, "DoMarkerStyle(Style_t)");
    fMarkerSize->Connect("ValueSet(Long_t)", "TAttMarkerEditor", this, "DoMarkerSize()");
    (fMarkerSize->GetNumberEntry())->Connect("ReturnPressed()", "TAttMarkerEditor", this, "DoMarkerSize()");
@@ -141,7 +142,7 @@ void TAttMarkerEditor::SetModel(TObject* obj)
    fMarkerType->SetMarkerStyle(marker);
 
    Color_t c = fAttMarker->GetMarkerColor();
-   Pixel_t p = TColor::Number2Pixel(c);
+   Pixel_t p = TVirtualX::Number2Pixel(c);
    fColorSelect->SetColor(p);
 
    if (fInit) ConnectSignals2Slots();
@@ -160,9 +161,9 @@ void TAttMarkerEditor::SetModel(TObject* obj)
 void TAttMarkerEditor::DoMarkerColor(Pixel_t color)
 {
    if (fAvoidSignal) return;
-   fAttMarker->SetMarkerColor(TColor::GetColor(color));
+   fAttMarker->SetMarkerColor(TVirtualX::Pixel2Number(color));
 
-   if (TColor *tcolor = gROOT->GetColor(TColor::GetColor(color))) {
+   if (TColor *tcolor = gROOT->GetColor(TVirtualX::Pixel2Number(color))) {
       fAlpha->SetPosition((Int_t)(tcolor->GetAlpha()*1000));
       fAlphaField->SetNumber(tcolor->GetAlpha());
    }

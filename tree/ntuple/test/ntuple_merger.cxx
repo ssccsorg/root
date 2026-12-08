@@ -20,15 +20,25 @@
 #include <TRandom3.h>
 #include <TTree.h>
 
+#include <bitset>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 
 using ROOT::TestSupport::CheckDiagsRAII;
+using ENTupleMergeActionResult = ROOT::Internal::ENTupleMergeActionResult;
+using ROOT::Internal::RNTupleMergeActionContext;
 
-namespace {
+namespace ROOT {
+// used by gtest
+inline void PrintTo(const ROOT::RNTupleAttrRange &range, std::ostream *o)
+{
+   *o << "{ start: " << range.GetStart() << ", len: " << range.GetLength() << " }";
+}
+} // namespace ROOT
 
 // Reads an integer from a little-endian 4 byte buffer
-std::int32_t ReadRawInt(const void *ptr)
+static std::int32_t ReadRawInt(const void *ptr)
 {
    std::int32_t val = *reinterpret_cast<const std::int32_t *>(ptr);
 #if IS_BIG_ENDIAN
@@ -38,8 +48,6 @@ std::int32_t ReadRawInt(const void *ptr)
    return val;
 #endif
 }
-
-} // anonymous namespace
 
 TEST(RPageStorage, ReadSealedPages)
 {
@@ -75,7 +83,7 @@ TEST(RPageStorage, ReadSealedPages)
       source.FindClusterId(columnId, 0, clusterId);
    }
    RNTupleLocalIndex index(clusterId, 0);
-   RPageStorage::RSealedPage sealedPage;
+   ROOT::Internal::RSealedPage sealedPage;
    source.LoadSealedPage(columnId, index, sealedPage);
    ASSERT_EQ(1U, sealedPage.GetNElements());
    ASSERT_EQ(4U, sealedPage.GetDataSize());
@@ -929,7 +937,7 @@ static bool VerifyPageCompression(const std::string_view fileName, std::uint32_t
    // Check that the actual compression is correct
    auto source = RPageSource::Create("ntuple", fileName);
    source->Attach();
-   RPageStorage::RSealedPage sealedPage;
+   ROOT::Internal::RSealedPage sealedPage;
    source->LoadSealedPage(0, {0, 0}, sealedPage);
    auto buffer = MakeUninitArray<unsigned char>(sealedPage.GetBufferSize());
    sealedPage.SetBuffer(buffer.get());
@@ -2587,6 +2595,229 @@ TEST(RNTupleMerger, SkipMissing)
    bool ok = merger.PartialMerge();
    EXPECT_TRUE(ok);
 }
+
+struct RNTupleMergerZeroPages : public ::testing::TestWithParam<std::string> {};
+
+TEST_P(RNTupleMergerZeroPages, MissingField)
+{
+   const auto encoding = GetParam();
+   auto check = [&](auto sample) {
+      using T = decltype(sample);
+      FileRaii first("test_ntuple_merge_zero_pages_first.root");
+      FileRaii middle("test_ntuple_merge_zero_pages_middle.root");
+      FileRaii last("test_ntuple_merge_zero_pages_last.root");
+      FileRaii output("test_ntuple_merge_zero_pages_output.root");
+      const std::array<const FileRaii *, 3> files{&first, &middle, &last};
+      constexpr unsigned int nEntriesPerSource = 20;
+      for (unsigned int source = 0; source < files.size(); ++source) {
+         auto model = RNTupleModel::Create();
+         auto entry = model->MakeField<unsigned int>("entry");
+         if (source != 1) {
+            auto field = std::make_unique<RField<T>>("value");
+            if constexpr (std::is_same_v<T, float>) {
+               if (encoding == "Real16")
+                  field->SetHalfPrecision();
+               else if (encoding == "Real32Trunc")
+                  field->SetTruncated(20);
+               else
+                  field->SetQuantized(20, {0., 64.});
+            }
+            model->AddField(std::move(field));
+         }
+         auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", files[source]->GetPath());
+         std::shared_ptr<T> value;
+         if (source != 1)
+            value = writer->GetModel().GetDefaultEntry().template GetPtr<T>("value");
+         for (unsigned int i = 0; i < nEntriesPerSource; ++i) {
+            *entry = source * nEntriesPerSource + i;
+            if (value)
+               *value = T(*entry + 1);
+            writer->Fill();
+         }
+      }
+
+      std::vector<std::unique_ptr<RPageSource>> sources;
+      std::vector<RPageSource *> sourcePtrs;
+      for (const auto *file : files) {
+         sources.push_back(RPageSource::Create("ntuple", file->GetPath()));
+         sourcePtrs.push_back(sources.back().get());
+      }
+      auto destination = std::make_unique<RPageSinkFile>("ntuple", output.GetPath(), RNTupleWriteOptions());
+      RNTupleMerger merger{std::move(destination)};
+      RNTupleMergeOptions options;
+      options.fMergingMode = ENTupleMergingMode::kUnion;
+      auto result = merger.Merge(sourcePtrs, options);
+      ASSERT_TRUE(bool(result)) << result.GetError()->GetReport();
+
+      RNTupleReadOptions readOpts;
+      readOpts.SetMetadataMode(RNTupleReadOptions::EMetadataMode::kEager);
+      auto reader = RNTupleReader::Open("ntuple", output.GetPath(), readOpts);
+      ASSERT_EQ(3 * nEntriesPerSource, reader->GetNEntries());
+      const auto &descriptor = reader->GetDescriptor();
+      const auto &field = descriptor.GetFieldDescriptor(descriptor.FindFieldId("value"));
+      ASSERT_EQ(1u, field.GetLogicalColumnIds().size());
+      const auto columnId = field.GetLogicalColumnIds()[0];
+      const auto repetitions = std::max<std::uint64_t>(field.GetNRepetitions(), 1);
+      ASSERT_EQ(3u, descriptor.GetNActiveClusters());
+      for (const auto &cluster : descriptor.GetActiveClusterIterable()) {
+         ASSERT_EQ(cluster.GetNEntries() * repetitions, cluster.GetColumnRange(columnId).GetNElements());
+      }
+      auto value = reader->GetModel().GetDefaultEntry().template GetPtr<T>("value");
+      for (auto i : reader->GetEntryRange()) {
+         SCOPED_TRACE(i);
+         reader->LoadEntry(i);
+         const auto expected = (i >= nEntriesPerSource && i < 2 * nEntriesPerSource) ? T{} : T(i + 1);
+         if constexpr (std::is_same_v<T, float>)
+            EXPECT_NEAR(expected, *value, 0.001f);
+         else
+            EXPECT_EQ(expected, *value);
+      }
+   };
+   if (encoding == "Bool")
+      check(bool{});
+   else if (encoding == "Bitset8")
+      check(std::bitset<8>{});
+   else
+      check(float{});
+}
+
+INSTANTIATE_TEST_SUITE_P(Encoded, RNTupleMergerZeroPages,
+                         ::testing::Values("Bool", "Bitset8", "Real16", "Real32Trunc", "Real32Quant"),
+                         [](const auto &testParam) { return testParam.param; });
+
+TEST(RNTupleMerger, MissingQuantizedFieldOutsideZeroRange)
+{
+   FileRaii first("test_ntuple_merge_zero_quant_first.root");
+   FileRaii middle("test_ntuple_merge_zero_quant_middle.root");
+   FileRaii last("test_ntuple_merge_zero_quant_last.root");
+   FileRaii output("test_ntuple_merge_zero_quant_output.root");
+   const std::array<const FileRaii *, 3> files{&first, &middle, &last};
+   for (unsigned int source = 0; source < files.size(); ++source) {
+      auto model = RNTupleModel::Create();
+      model->MakeField<int>("entry");
+      if (source != 1) {
+         auto field = std::make_unique<RField<float>>("value");
+         field->SetQuantized(20, {1., 64.});
+         model->AddField(std::move(field));
+      }
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", files[source]->GetPath());
+      if (source != 1)
+         *writer->GetModel().GetDefaultEntry().GetPtr<float>("value") = 10.;
+      writer->Fill();
+   }
+   std::vector<std::unique_ptr<RPageSource>> sources;
+   std::vector<RPageSource *> sourcePtrs;
+   for (const auto *file : files) {
+      sources.push_back(RPageSource::Create("ntuple", file->GetPath()));
+      sourcePtrs.push_back(sources.back().get());
+   }
+   auto destination = std::make_unique<RPageSinkFile>("ntuple", output.GetPath(), RNTupleWriteOptions());
+   RNTupleMerger merger{std::move(destination)};
+   RNTupleMergeOptions options;
+   options.fMergingMode = ENTupleMergingMode::kUnion;
+   auto result = merger.Merge(sourcePtrs, options);
+   ASSERT_FALSE(bool(result));
+   EXPECT_THAT(result.GetError()->GetReport(), testing::HasSubstr("cannot generate default values for field `value`"));
+   EXPECT_THAT(result.GetError()->GetReport(), testing::HasSubstr("quantization"));
+}
+
+struct RNTupleMergerDeferredZeroPages : public ::testing::TestWithParam<std::tuple<std::string, bool>> {};
+
+TEST_P(RNTupleMergerDeferredZeroPages, SecondSource)
+{
+   const auto &param = GetParam();
+   const auto &type = std::get<0>(param);
+   const auto &twoClusters = std::get<1>(param);
+   auto check = [&](auto sample) {
+      using T = decltype(sample);
+      auto setValue = [](T &value, unsigned int entry) {
+         if constexpr (std::is_same_v<T, std::array<float, 3>>)
+            value = {float(entry + 1), float(entry + 2), float(entry + 3)};
+         else
+            value = T(entry + 1);
+      };
+      FileRaii first("test_ntuple_merge_deferred_zero_first.root");
+      FileRaii second("test_ntuple_merge_deferred_zero_second.root");
+      FileRaii output("test_ntuple_merge_deferred_zero_output.root");
+      constexpr unsigned int nEntriesPerSource = 10;
+      constexpr unsigned int firstDeferredEntry = 5;
+      {
+         auto model = RNTupleModel::Create();
+         model->MakeField<int>("entry");
+         auto value = model->MakeField<T>("value");
+         auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", first.GetPath());
+         for (unsigned int i = 0; i < nEntriesPerSource; ++i) {
+            setValue(*value, i);
+            writer->Fill();
+         }
+      }
+      {
+         auto model = RNTupleModel::Create();
+         model->MakeField<int>("entry");
+         auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", second.GetPath());
+         for (unsigned int i = 0; i < firstDeferredEntry; ++i)
+            writer->Fill();
+         if (twoClusters)
+            writer->CommitCluster();
+         auto updater = writer->CreateModelUpdater();
+         updater->BeginUpdate();
+         updater->AddField(std::make_unique<RField<T>>("value"));
+         updater->CommitUpdate();
+         auto value = writer->GetModel().GetDefaultEntry().template GetPtr<T>("value");
+         for (unsigned int i = firstDeferredEntry; i < nEntriesPerSource; ++i) {
+            setValue(*value, nEntriesPerSource + i);
+            writer->Fill();
+         }
+      }
+
+      auto firstSource = RPageSource::Create("ntuple", first.GetPath());
+      auto secondSource = RPageSource::Create("ntuple", second.GetPath());
+      std::vector<RPageSource *> sources{firstSource.get(), secondSource.get()};
+      auto destination = std::make_unique<RPageSinkFile>("ntuple", output.GetPath(), RNTupleWriteOptions());
+      RNTupleMerger merger{std::move(destination)};
+      RNTupleMergeOptions options;
+      options.fMergingMode = ENTupleMergingMode::kUnion;
+      auto result = merger.Merge(sources, options);
+      ASSERT_TRUE(bool(result)) << result.GetError()->GetReport();
+
+      RNTupleReadOptions readOpts;
+      readOpts.SetMetadataMode(RNTupleReadOptions::EMetadataMode::kEager);
+      auto reader = RNTupleReader::Open("ntuple", output.GetPath(), readOpts);
+      ASSERT_EQ(2 * nEntriesPerSource, reader->GetNEntries());
+      const auto &descriptor = reader->GetDescriptor();
+      const auto fieldId = descriptor.FindFieldId(type == "Array3" ? "value._0" : "value");
+      const auto &field = descriptor.GetFieldDescriptor(fieldId);
+      ASSERT_EQ(1u, field.GetLogicalColumnIds().size());
+      const auto columnId = field.GetLogicalColumnIds()[0];
+      const auto repetitions = type == "Array3" ? 3u : (type == "Bitset8" ? 8u : 1u);
+      ASSERT_EQ(twoClusters ? 3u : 2u, descriptor.GetNActiveClusters());
+      for (const auto &cluster : descriptor.GetActiveClusterIterable()) {
+         ASSERT_EQ(cluster.GetNEntries() * repetitions, cluster.GetColumnRange(columnId).GetNElements());
+      }
+      auto value = reader->GetModel().GetDefaultEntry().template GetPtr<T>("value");
+      for (auto i : reader->GetEntryRange()) {
+         SCOPED_TRACE(i);
+         T expected{};
+         if (i < nEntriesPerSource || i >= nEntriesPerSource + firstDeferredEntry)
+            setValue(expected, i);
+         reader->LoadEntry(i);
+         EXPECT_EQ(expected, *value);
+      }
+   };
+   if (type == "Array3")
+      check(std::array<float, 3>{});
+   else if (type == "Bitset8")
+      check(std::bitset<8>{});
+   else
+      check(bool{});
+}
+
+INSTANTIATE_TEST_SUITE_P(Repeated, RNTupleMergerDeferredZeroPages,
+                         ::testing::Combine(::testing::Values("Array3", "Bitset8", "Bool"), ::testing::Bool()),
+                         [](const auto &testParam) {
+                            return std::get<0>(testParam.param) +
+                                   (std::get<1>(testParam.param) ? "TwoClusters" : "OneCluster");
+                         });
 
 struct RNTupleMergerDeferred : public ::testing::TestWithParam<std::tuple<int, int>> {};
 
@@ -5009,9 +5240,6 @@ TEST(RNTupleMerger, MergeRealRegularQuantMixed)
 
 TEST(RNTupleMerger, MergeWithAttributesSimple)
 {
-   ROOT::TestSupport::CheckDiagsRAII diagsRAII;
-   diagsRAII.requiredDiag(kWarning, "ROOT.NTuple", "RNTuple Attributes are experimental", false);
-
    // Write two test ntuples to be merged.
    // These files have a single attribute set in common.
    // We expect the output file to contain it, with the union of all the sources' attribute entries.
@@ -5091,9 +5319,6 @@ TEST(RNTupleMerger, MergeWithAttributesSimple)
 
 TEST(RNTupleMerger, MergeWithAttributes)
 {
-   ROOT::TestSupport::CheckDiagsRAII diagsRAII;
-   diagsRAII.requiredDiag(kWarning, "ROOT.NTuple", "RNTuple Attributes are experimental", false);
-
    // Write two test ntuples to be merged.
    // These files both have 2 attribute sets, one of which (AttrSet1) is common to both.
    // We expect the output file to contain all 3 attribute sets, where AttrSet1 has the union of both sets' entries.
@@ -5221,9 +5446,6 @@ TEST(RNTupleMerger, MergeWithAttributes)
 
 TEST(RNTupleMerger, MergeWithAttributesMissingFields)
 {
-   ROOT::TestSupport::CheckDiagsRAII diagsRAII;
-   diagsRAII.requiredDiag(kWarning, "ROOT.NTuple", "RNTuple Attributes are experimental", false);
-
    // Write two test ntuples to be merged.
    // These files have 1 attribute set with the same name, but the first contains extra fields.
    // We expect the output file to contain that attribute field with the union of all attributes.
@@ -5313,9 +5535,6 @@ TEST(RNTupleMerger, MergeWithAttributesMissingFields)
 
 TEST(RNTupleMerger, MergeWithAttributesLateModelExtend)
 {
-   ROOT::TestSupport::CheckDiagsRAII diagsRAII;
-   diagsRAII.requiredDiag(kWarning, "ROOT.NTuple", "RNTuple Attributes are experimental", false);
-
    // Write two test ntuples to be merged.
    // These files have 1 attribute set with the same name, but the second contains extra fields.
    // We expect the output file to contain that attribute field with the union of all attributes.
@@ -5396,6 +5615,354 @@ TEST(RNTupleMerger, MergeWithAttributesLateModelExtend)
                EXPECT_EQ(*pAttrChar, idx == 0 ? 'f' : 'g');
                EXPECT_FLOAT_EQ(*pAttrFloat, idx == 0 ? 0.f : 84.f);
             }
+         }
+      }
+   }
+}
+
+TEST(RNTupleMerger, MergeWithAttributesSquashAll)
+{
+   // Write two test ntuples to be merged.
+   // These files both have one attribute set, with a bunch of consecutive entries for each ntuple.
+   // When we merge the files we pass a custom actions class that squashes together all attributes into one entry that
+   // covers all main entries.
+   FileRaii fileGuard1("test_ntuple_merge_attr_squash_1.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto fieldBar = model->MakeField<int>("bar");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard1.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      auto pAttr = attrSetModel->MakeField<int>("myIntAttr");
+      auto attrSet = writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet1");
+      ROOT::RNTupleAttrPendingRange attrRange;
+      for (size_t i = 0; i < 100; ++i) {
+         // every attribute entry spans 10 entries, with increasing values
+         if (i % 10 == 0) {
+            if (attrRange)
+               attrSet->CommitRange(std::move(attrRange));
+            attrRange = attrSet->BeginRange();
+            *pAttr = i / 10;
+         }
+         *fieldFoo = i * 123;
+         *fieldBar = i * 321;
+         writer->Fill();
+      }
+      attrSet->CommitRange(std::move(attrRange));
+   }
+
+   FileRaii fileGuard2("test_ntuple_merge_attr_squash_2.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldBar = model->MakeField<int>("bar");
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard2.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      auto pAttr = attrSetModel->MakeField<int>("myIntAttr");
+      auto attrSet = writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet1");
+      ROOT::RNTupleAttrPendingRange attrRange;
+      for (size_t i = 0; i < 50; ++i) {
+         if (i % 10 == 0) {
+            if (attrRange)
+               attrSet->CommitRange(std::move(attrRange));
+            attrRange = attrSet->BeginRange();
+            *pAttr = 10 + i / 10;
+         }
+         *fieldFoo = (i + 100) * 123;
+         *fieldBar = (i + 100) * 321;
+         writer->Fill();
+      }
+      attrSet->CommitRange(std::move(attrRange));
+   }
+
+   std::vector<std::unique_ptr<RPageSource>> sources;
+   sources.push_back(RPageSource::Create("ntuple", fileGuard1.GetPath(), RNTupleReadOptions()));
+   sources.push_back(RPageSource::Create("ntuple", fileGuard2.GetPath(), RNTupleReadOptions()));
+   std::vector<RPageSource *> sourcePtrs;
+   for (const auto &s : sources) {
+      sourcePtrs.push_back(s.get());
+   }
+
+   // Now merge the inputs
+   FileRaii fileGuardOut("test_ntuple_merge_attr_squash_out.root");
+
+   // Merge actions that squash all entries into a single one, summing their values.
+   class MySquashActions : public ROOT::Internal::RNTupleAttrMergeActions {
+      int fTotalValue = 0;
+
+   public:
+      ENTupleMergeActionResult
+      OnFill(ROOT::REntry &entry, ROOT::RNTupleAttrRange &, const RNTupleMergeActionContext &) final
+      {
+         fTotalValue += *entry.GetPtr<int>("myIntAttr");
+         return ENTupleMergeActionResult::kDrop;
+      }
+
+      ENTupleMergeActionResult
+      BeforeCommit(ROOT::REntry &entry, ROOT::RNTupleAttrRange &range, const RNTupleMergeActionContext &) final
+      {
+         *entry.GetPtr<int>("myIntAttr") = fTotalValue;
+         range = ROOT::RNTupleAttrRange::FromStartEnd(0, range.GetEnd());
+         return ENTupleMergeActionResult::kEmit;
+      }
+   };
+
+   {
+      auto destination = std::make_unique<RPageSinkFile>("ntuple", fileGuardOut.GetPath(), RNTupleWriteOptions());
+      RNTupleMerger merger{std::move(destination)};
+      RNTupleMergeOptions opts;
+      opts.SetAttributeMergeActions<MySquashActions>("AttrSet1");
+      auto res = merger.Merge(sourcePtrs, opts);
+      ASSERT_TRUE(bool(res)) << res.GetError()->GetReport();
+   }
+   {
+      auto reader = ROOT::RNTupleReader::Open("ntuple", fileGuardOut.GetPath());
+      EXPECT_EQ(reader->GetNEntries(), 150);
+      EXPECT_EQ(reader->GetDescriptor().GetNAttributeSets(), 1);
+      {
+         auto attrSet = reader->OpenAttributeSet("AttrSet1");
+         const auto &attrEntry = attrSet->GetModel().GetDefaultEntry();
+         auto pInt = attrEntry.GetPtr<int>("myIntAttr");
+         EXPECT_EQ(attrSet->GetNEntries(), 1);
+         const auto range = attrSet->LoadEntry(0);
+         EXPECT_EQ(range.GetFirst(), 0);
+         EXPECT_EQ(range.GetLast(), 149);
+         // 105 = 15th triangular number
+         EXPECT_EQ(*pInt, 105);
+      }
+      // check main data, just to be sure
+      auto vFoo = reader->GetView<int>("foo");
+      auto vBar = reader->GetView<int>("bar");
+      for (const auto idx : reader->GetEntryRange()) {
+         EXPECT_EQ(vFoo(idx), idx * 123);
+         EXPECT_EQ(vBar(idx), idx * 321);
+      }
+   }
+}
+
+TEST(RNTupleMerger, MergeWithAttributesSynthesizeCustom)
+{
+   // Write two test ntuples to be merged.
+   // These files both have one attribute set with no entries.
+   // When we merge the files we pass a custom actions class that creates 3 new entries out of thin air, with ranges
+   // that cover the entire span.
+   FileRaii fileGuard1("test_ntuple_merge_attr_synth_1.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard1.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      attrSetModel->MakeField<std::string>("myMetadata");
+      writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet");
+      for (size_t i = 0; i < 10; ++i) {
+         *fieldFoo = i * 123;
+         writer->Fill();
+      }
+   }
+
+   FileRaii fileGuard2("test_ntuple_merge_attr_synth_2.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard2.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      attrSetModel->MakeField<std::string>("myMetadata");
+      writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet");
+      for (size_t i = 0; i < 10; ++i) {
+         *fieldFoo = i * 567;
+         writer->Fill();
+      }
+   }
+
+   std::vector<std::unique_ptr<RPageSource>> sources;
+   sources.push_back(RPageSource::Create("ntuple", fileGuard1.GetPath(), RNTupleReadOptions()));
+   sources.push_back(RPageSource::Create("ntuple", fileGuard2.GetPath(), RNTupleReadOptions()));
+   std::vector<RPageSource *> sourcePtrs;
+   for (const auto &s : sources) {
+      sourcePtrs.push_back(s.get());
+   }
+
+   // Now merge the inputs
+   FileRaii fileGuardOut("test_ntuple_merge_attr_synth_out.root");
+
+   // This shared_ptr is here just to demonstrate how a user might want to plug some shared data into their actions that
+   // they can then retrieve after the merging is done.
+   // It also demonstrates how to pass some Actions that are not default constructible.
+   auto nEmitted = std::make_shared<std::size_t>(0);
+   static const char *const kToEmit[] = {"firstValue", "secondValue", "thirdValue"};
+
+   // Merge actions that drop all entries and then creates 3 new ones at the end.
+   class MySynthActions : public ROOT::Internal::RNTupleAttrMergeActions {
+   private:
+      std::shared_ptr<std::size_t> fNEmitted;
+
+   public:
+      explicit MySynthActions(const std::shared_ptr<std::size_t> &nEmitted) : fNEmitted(nEmitted) {}
+
+      ENTupleMergeActionResult
+      BeforeCommit(ROOT::REntry &entry, ROOT::RNTupleAttrRange &range, const RNTupleMergeActionContext &) final
+      {
+         R__ASSERT(*fNEmitted < std::size(kToEmit));
+
+         // emit global entries
+         range = ROOT::RNTupleAttrRange::FromStartEnd(0, range.GetEnd());
+
+         *entry.GetPtr<std::string>("myMetadata") = kToEmit[*fNEmitted];
+         *fNEmitted += 1;
+
+         return *fNEmitted < std::size(kToEmit) ? ENTupleMergeActionResult::kEmitMulti
+                                                : ENTupleMergeActionResult::kEmit;
+      }
+   };
+
+   {
+      auto destination = std::make_unique<RPageSinkFile>("ntuple", fileGuardOut.GetPath(), RNTupleWriteOptions());
+      RNTupleMerger merger{std::move(destination)};
+      RNTupleMergeOptions opts;
+      opts.SetAttributeMergeActions<MySynthActions>("AttrSet", [&nEmitted] {
+         return std::unique_ptr<ROOT::Internal::RNTupleAttrMergeActions>(new MySynthActions(nEmitted));
+      });
+      auto res = merger.Merge(sourcePtrs, opts);
+      ASSERT_TRUE(bool(res)) << res.GetError()->GetReport();
+      EXPECT_EQ(*nEmitted, std::size(kToEmit));
+   }
+   {
+      auto reader = ROOT::RNTupleReader::Open("ntuple", fileGuardOut.GetPath());
+      EXPECT_EQ(reader->GetNEntries(), 20);
+      EXPECT_EQ(reader->GetDescriptor().GetNAttributeSets(), 1);
+      {
+         auto attrSet = reader->OpenAttributeSet("AttrSet");
+         const auto &attrEntry = attrSet->GetModel().GetDefaultEntry();
+         auto pStr = attrEntry.GetPtr<std::string>("myMetadata");
+         EXPECT_EQ(attrSet->GetNEntries(), std::size(kToEmit));
+         for (const auto idx : attrSet->GetAttributes(6)) {
+            auto range = attrSet->LoadEntry(idx);
+            EXPECT_EQ(range.GetFirst(), 0);
+            EXPECT_EQ(range.GetLast(), 19);
+            EXPECT_EQ(*pStr, kToEmit[idx]);
+         }
+      }
+   }
+}
+
+TEST(RNTupleMerger, MergeWithAttributesDuplicateEach)
+{
+   // Write two test ntuples to be merged.
+   // These files both have one attribute set with N entries.
+   // When we merge the files we pass a custom actions class that emits every entity twice, with the same range.
+   FileRaii fileGuard1("test_ntuple_merge_attr_dup_1.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard1.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      auto pAttr = attrSetModel->MakeField<std::uint32_t>("myAttrInt");
+      auto attrSet = writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet");
+      ROOT::RNTupleAttrPendingRange attrRange;
+      for (size_t i = 0; i < 50; ++i) {
+         if (i % 10 == 0) {
+            if (attrRange)
+               attrSet->CommitRange(std::move(attrRange));
+            attrRange = attrSet->BeginRange();
+            *pAttr = i / 10;
+         }
+         *fieldFoo = i * 123;
+         writer->Fill();
+      }
+      attrSet->CommitRange(std::move(attrRange));
+   }
+
+   FileRaii fileGuard2("test_ntuple_merge_attr_dup_2.root");
+   {
+      auto model = RNTupleModel::Create();
+      auto fieldFoo = model->MakeField<int>("foo");
+      auto writer = RNTupleWriter::Recreate(std::move(model), "ntuple", fileGuard2.GetPath());
+      auto attrSetModel = RNTupleModel::Create();
+      auto pAttr = attrSetModel->MakeField<std::uint32_t>("myAttrInt");
+      auto attrSet = writer->CreateAttributeSet(std::move(attrSetModel), "AttrSet");
+      ROOT::RNTupleAttrPendingRange attrRange;
+      for (size_t i = 0; i < 50; ++i) {
+         if (i % 10 == 0) {
+            if (attrRange)
+               attrSet->CommitRange(std::move(attrRange));
+            attrRange = attrSet->BeginRange();
+            *pAttr = 5 + i / 10;
+         }
+         *fieldFoo = (i + 5) * 123;
+         writer->Fill();
+      }
+      attrSet->CommitRange(std::move(attrRange));
+   }
+
+   std::vector<std::unique_ptr<RPageSource>> sources;
+   sources.push_back(RPageSource::Create("ntuple", fileGuard1.GetPath(), RNTupleReadOptions()));
+   sources.push_back(RPageSource::Create("ntuple", fileGuard2.GetPath(), RNTupleReadOptions()));
+   std::vector<RPageSource *> sourcePtrs;
+   for (const auto &s : sources) {
+      sourcePtrs.push_back(s.get());
+   }
+
+   // Now merge the inputs
+   FileRaii fileGuardOut("test_ntuple_merge_attr_dup_out.root");
+
+   // Merge actions that duplicate each entry
+   class MyDupActions : public ROOT::Internal::RNTupleAttrMergeActions {
+   private:
+      std::optional<ROOT::RNTupleAttrRange> fPrevRange;
+      ROOT::NTupleSize_t fPrevSourceIdx = std::numeric_limits<ROOT::NTupleSize_t>::max();
+      std::size_t fNCalls = 0;
+
+   public:
+      ENTupleMergeActionResult
+      OnFill(ROOT::REntry &, ROOT::RNTupleAttrRange &range, const RNTupleMergeActionContext &ctx) final
+      {
+         EXPECT_EQ(range.GetStart(), fNCalls / 2 * 10);
+         EXPECT_EQ(range.GetEnd(), (fNCalls / 2 + 1) * 10);
+         fNCalls += 1;
+
+         // use fPrevRange to know whether we're processing a new entry (fPrevRange == nullopt) or the same entry
+         // for the second time.
+         if (fPrevRange) {
+            // the API promises the range doesn't change from one invocation to the next in case of EmitMulti.
+            EXPECT_EQ(*fPrevRange, range);
+            // we should not have changed entry index
+            EXPECT_EQ(fPrevSourceIdx, ctx.fSourceEntryIndex);
+            fPrevRange = std::nullopt;
+         } else {
+            EXPECT_NE(fPrevSourceIdx, ctx.fSourceEntryIndex);
+            fPrevRange = range;
+         }
+         // this changes once every 2 invocations
+         fPrevSourceIdx = ctx.fSourceEntryIndex;
+
+         // don't touch range nor entry, just emit them as-is twice.
+         return fPrevRange ? ENTupleMergeActionResult::kEmitMulti : ENTupleMergeActionResult::kEmit;
+      }
+   };
+
+   {
+      auto destination = std::make_unique<RPageSinkFile>("ntuple", fileGuardOut.GetPath(), RNTupleWriteOptions());
+      RNTupleMerger merger{std::move(destination)};
+      RNTupleMergeOptions opts;
+      opts.SetAttributeMergeActions<MyDupActions>("AttrSet");
+      auto res = merger.Merge(sourcePtrs, opts);
+      ASSERT_TRUE(bool(res)) << res.GetError()->GetReport();
+   }
+   {
+      auto reader = ROOT::RNTupleReader::Open("ntuple", fileGuardOut.GetPath());
+      EXPECT_EQ(reader->GetNEntries(), 100);
+      EXPECT_EQ(reader->GetDescriptor().GetNAttributeSets(), 1);
+      {
+         auto attrSet = reader->OpenAttributeSet("AttrSet");
+         const auto &attrEntry = attrSet->GetModel().GetDefaultEntry();
+         auto pAttr = attrEntry.GetPtr<std::uint32_t>("myAttrInt");
+         // originally we had 5 + 5 = 10 attr entries, now we duplicated them so they should be 20.
+         EXPECT_EQ(attrSet->GetNEntries(), 20);
+         for (const auto idx : attrSet->GetAttributes()) {
+            auto range = attrSet->LoadEntry(idx);
+            EXPECT_EQ(range.GetStart(), idx / 2 * 10);
+            EXPECT_EQ(range.GetEnd(), (idx / 2 + 1) * 10);
+            EXPECT_EQ(*pAttr, idx / 2);
          }
       }
    }

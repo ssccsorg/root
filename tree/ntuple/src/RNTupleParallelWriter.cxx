@@ -79,9 +79,7 @@ public:
 
    const RNTupleDescriptor &GetDescriptor() const final { return fInnerSink->GetDescriptor(); }
 
-   NTupleSize_t GetNEntries() const final { return fInnerSink->GetNEntries(); }
-
-   ColumnHandle_t AddColumn(DescriptorId_t, RColumn &) final { return {}; }
+   DescriptorId_t AddColumn(DescriptorId_t, const RColumn &) final { return ROOT::kInvalidDescriptorId; }
    void UpdateSchema(const RNTupleModelChangeset &, NTupleSize_t) final
    {
       throw ROOT::RException(R__FAIL("UpdateSchema not supported via RPageSynchronizingSink"));
@@ -91,16 +89,19 @@ public:
       throw ROOT::RException(R__FAIL("UpdateExtraTypeInfo not supported via RPageSynchronizingSink"));
    }
 
-   void CommitSuppressedColumn(ColumnHandle_t handle) final { fInnerSink->CommitSuppressedColumn(handle); }
-   void CommitPage(ColumnHandle_t, const RPage &) final
+   void CommitSuppressedColumn(DescriptorId_t physicalColumnId) final
+   {
+      fInnerSink->CommitSuppressedColumn(physicalColumnId);
+   }
+   void CommitPage(DescriptorId_t, const ROOT::Internal::RColumnElementBase &, const RPage &) final
    {
       throw ROOT::RException(R__FAIL("should never commit single pages via RPageSynchronizingSink"));
    }
-   void CommitSealedPage(DescriptorId_t, const RSealedPage &) final
+   void CommitSealedPage(DescriptorId_t, const ROOT::Internal::RSealedPage &) final
    {
       throw ROOT::RException(R__FAIL("should never commit sealed pages via RPageSynchronizingSink"));
    }
-   void CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup> ranges) final
+   void CommitSealedPageV(std::span<ROOT::Internal::RSealedPageGroup> ranges) final
    {
       fInnerSink->CommitSealedPageV(ranges);
    }

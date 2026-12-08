@@ -28,6 +28,7 @@
 #include "TVirtualHistPainter.h"
 
 #include <cstdio>
+#include <limits>
 
 #include "Rebin2DHelpers.h"
 
@@ -1827,21 +1828,35 @@ TH2 *TH2::Rebin2D(Int_t nxgroup, Int_t nygroup, const char *newname, const Doubl
    return hnew;
 }
 
+static TString ExtractProjectionCut(TString &options)
+{
+   auto start = options.Index("[");
+   // The draw option "][" does not start a graphical cut.
+   while (start > 0 && options[start - 1] == ']')
+      start = options.Index("[", start + 1);
+   if (start == kNPOS)
+      return {};
+
+   const auto end = options.Index("]", start + 1);
+   if (end == kNPOS)
+      return {};
+
+   const auto length = end - start + 1;
+   TString cut = options(start, length);
+   options.Replace(start, length, " ");
+   return cut;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 TProfile *TH2::DoProfile(bool onX, const char *name, Int_t firstbin, Int_t lastbin, Option_t *option) const
 {
    TString opt = option;
-   // extract cut infor
-   TString cut;
-   Int_t i1 = opt.Index("[");
-   if (i1>=0) {
-      Int_t i2 = opt.Index("]");
-      cut = opt(i1,i2-i1+1);
-   }
+   TString cut = ExtractProjectionCut(opt);
    opt.ToLower();
    bool originalRange = opt.Contains("o");
    bool useWidth = opt.Contains("width");
+   opt.ReplaceAll("width", " ");
 
    const TAxis& outAxis = ( onX ? fXaxis : fYaxis );
    const TAxis&  inAxis = ( onX ? fYaxis : fXaxis );
@@ -1906,7 +1921,7 @@ TProfile *TH2::DoProfile(bool onX, const char *name, Int_t firstbin, Int_t lastb
    }
 
    Int_t ncuts = 0;
-   if (opt.Contains("[")) {
+   if (!cut.IsNull()) {
       ((TH2 *)this)->GetPainter();
       if (fPainter) ncuts = fPainter->MakeCuts((char*)cut.Data());
    }
@@ -2006,6 +2021,7 @@ TProfile *TH2::DoProfile(bool onX, const char *name, Int_t firstbin, Int_t lastb
    if (opt.Contains("d")) {
       TVirtualPad::TContext ctxt(gROOT->GetSelectedPad(), true, true);
       opt.Remove(opt.First("d"),1);
+      opt.Remove(TString::kBoth, ' ');
       if (!gPad || !gPad->FindObject(h1)) {
          h1->Draw(opt);
       } else {
@@ -2133,15 +2149,11 @@ TH1D *TH2::DoProjection(bool onX, const char *name, Int_t firstbin, Int_t lastbi
    const TAxis* inAxis;
 
    TString opt = option;
-   TString cut;
-   Int_t i1 = opt.Index("[");
-   if (i1>=0) {
-      Int_t i2 = opt.Index("]");
-      cut = opt(i1,i2-i1+1);
-   }
+   TString cut = ExtractProjectionCut(opt);
    opt.ToLower();  //must be called after having parsed the cut name
    bool originalRange = opt.Contains("o");
    bool useWidth = opt.Contains("width");
+   opt.ReplaceAll("width", " ");
 
    if ( onX )
    {
@@ -2217,7 +2229,7 @@ TH1D *TH2::DoProjection(bool onX, const char *name, Int_t firstbin, Int_t lastbi
    }
 
    Int_t ncuts = 0;
-   if (opt.Contains("[")) {
+   if (!cut.IsNull()) {
       ((TH2 *)this)->GetPainter();
       if (fPainter) ncuts = fPainter->MakeCuts((char*)cut.Data());
    }
@@ -2313,7 +2325,8 @@ TH1D *TH2::DoProjection(bool onX, const char *name, Int_t firstbin, Int_t lastbi
       if (fTsumw != 0 && TMath::Abs( fTsumw - totcont) <  TMath::Abs(fTsumw) * eps)
          reuseStats = true;
    }
-   if (ncuts) reuseStats = false;
+   if (ncuts || useWidth)
+      reuseStats = false;
    // retrieve  the statistics and set in projected histogram if we can re-use it
    bool reuseEntries = reuseStats;
    // can re-use entries if underflow/overflow are included
@@ -2351,6 +2364,7 @@ TH1D *TH2::DoProjection(bool onX, const char *name, Int_t firstbin, Int_t lastbi
       opt.Remove(opt.First("d"),1);
       // remove also other options
       if (opt.Contains("e")) opt.Remove(opt.First("e"),1);
+      opt.Remove(TString::kBoth, ' ');
       if (!gPad || !gPad->FindObject(h1)) {
          h1->Draw(opt);
       } else {
@@ -3450,7 +3464,8 @@ TH2I::TH2I(const TH2I &h2i) : TH2(), TArrayI()
 
 void TH2I::AddBinContent(Int_t bin)
 {
-   if (fArray[bin] < INT_MAX) fArray[bin]++;
+   if (fArray[bin] < std::numeric_limits<int>::max())
+      fArray[bin]++;
 }
 
 
@@ -3462,9 +3477,14 @@ void TH2I::AddBinContent(Int_t bin)
 void TH2I::AddBinContent(Int_t bin, Double_t w)
 {
    Long64_t newval = fArray[bin] + Long64_t(w);
-   if (newval > -INT_MAX && newval < INT_MAX) {fArray[bin] = Int_t(newval); return;}
-   if (newval < -INT_MAX) fArray[bin] = -INT_MAX;
-   if (newval >  INT_MAX) fArray[bin] =  INT_MAX;
+   if (newval > -std::numeric_limits<int>::max() && newval < std::numeric_limits<int>::max()) {
+      fArray[bin] = Int_t(newval);
+      return;
+   }
+   if (newval < -std::numeric_limits<int>::max())
+      fArray[bin] = -std::numeric_limits<int>::max();
+   if (newval > std::numeric_limits<int>::max())
+      fArray[bin] = std::numeric_limits<int>::max();
 }
 
 
@@ -3678,7 +3698,8 @@ TH2L::TH2L(const TH2L &h2l) : TH2(), TArrayL64()
 
 void TH2L::AddBinContent(Int_t bin)
 {
-   if (fArray[bin] < LLONG_MAX) fArray[bin]++;
+   if (fArray[bin] < std::numeric_limits<long long>::max())
+      fArray[bin]++;
 }
 
 
@@ -3690,9 +3711,14 @@ void TH2L::AddBinContent(Int_t bin)
 void TH2L::AddBinContent(Int_t bin, Double_t w)
 {
    Long64_t newval = fArray[bin] + Long64_t(w);
-   if (newval > -LLONG_MAX && newval < LLONG_MAX) {fArray[bin] = newval; return;}
-   if (newval < -LLONG_MAX) fArray[bin] = -LLONG_MAX;
-   if (newval >  LLONG_MAX) fArray[bin] =  LLONG_MAX;
+   if (newval > -std::numeric_limits<long long>::max() && newval < std::numeric_limits<long long>::max()) {
+      fArray[bin] = newval;
+      return;
+   }
+   if (newval < -std::numeric_limits<long long>::max())
+      fArray[bin] = -std::numeric_limits<long long>::max();
+   if (newval > std::numeric_limits<long long>::max())
+      fArray[bin] = std::numeric_limits<long long>::max();
 }
 
 

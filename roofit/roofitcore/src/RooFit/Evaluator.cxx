@@ -233,6 +233,8 @@ Evaluator::Evaluator(const RooAbsReal &absReal, bool useGPU)
          _evalContextCUDA.setConfig(info.absArg, cfg);
       }
    }
+
+   setupLogEvaluation();
 }
 
 /// If there are servers with the same name that got de-duplicated in the
@@ -250,6 +252,32 @@ void Evaluator::syncDataTokens()
             }
             ++iValueServer;
          }
+      }
+   }
+}
+
+/// Request nodes to output their logarithms if their only value client takes
+/// the logarithm anyway, like the RooNLLVarNew and RooConstraintSum do. This
+/// avoids exp() -> log() roundtrips, e.g. for Gaussian constraints, and the
+/// underflow of products with many factors. Nodes that output their
+/// logarithms can request the same from their servers, e.g. the factors of a
+/// product.
+void Evaluator::setupLogEvaluation()
+{
+   // Visit clients before their servers, because whether a client can use a
+   // logarithm can depend on its own output mode.
+   for (auto iter = _nodes.rbegin(); iter != _nodes.rend(); ++iter) {
+      NodeInfo &info = *iter;
+      bool outputsLogarithm = false;
+      if (info.clientInfos.size() == 1 && !info.fromArrayInput && info.absArg->canOutputLogarithm()) {
+         NodeInfo const &client = *info.clientInfos[0];
+         outputsLogarithm =
+            client.absArg->canUseLogarithmOf(*info.absArg, _evalContextCPU._outputsLogarithm[client.iNode]);
+      }
+      // The output of a node can be read on both devices.
+      _evalContextCPU._outputsLogarithm[info.iNode] = outputsLogarithm;
+      if (_useGPU) {
+         _evalContextCUDA._outputsLogarithm[info.iNode] = outputsLogarithm;
       }
    }
 }
@@ -343,6 +371,9 @@ void Evaluator::updateOutputSizes()
    if (_useGPU) {
       markGPUNodes();
    }
+
+   // Which nodes are array inputs might have changed.
+   setupLogEvaluation();
 
    _needToUpdateOutputSizes = false;
 }
@@ -727,7 +758,7 @@ void Evaluator::print(std::ostream &os)
 {
    std::cout << "--- RooFit BatchMode evaluation ---\n";
 
-   std::vector<int> widths{9, 37, 20, 9, 10, 20};
+   std::vector<int> widths{9, 37, 20, 9, 10, 4, 20};
 
    auto printElement = [&](int iCol, auto const &t) {
       const char separator = ' ';
@@ -754,7 +785,8 @@ void Evaluator::print(std::ostream &os)
    printElement(2, "Class");
    printElement(3, "Size");
    printElement(4, "From Data");
-   printElement(5, "1st value");
+   printElement(5, "Log");
+   printElement(6, "1st value");
    std::cout << "\n";
 
    printHorizontalRow();
@@ -771,7 +803,8 @@ void Evaluator::print(std::ostream &os)
       printElement(2, node->ClassName());
       printElement(3, nodeInfo.outputSize);
       printElement(4, nodeInfo.fromArrayInput);
-      printElement(5, span[0]);
+      printElement(5, _evalContextCPU.outputsLogarithm(node));
+      printElement(6, span[0]);
 
       std::cout << "\n";
    }

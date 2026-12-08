@@ -319,7 +319,7 @@ def git_pull(directory: str, repository: str, branch: str):
                 cd '{targetdir}'
                 git checkout {branch}
                 git fetch
-                git reset --hard @{{u}}
+                git reset --hard '@{{u}}'
             """)
         else:
             returncode = subprocess_with_log(f"""
@@ -558,7 +558,7 @@ def create_binaries(buildtype):
     os.makedirs(packagedir, exist_ok=True)
     result = subprocess_with_log(f"""
         cd '{builddir}'
-        cpack -B {packagedir} --verbose -C {buildtype}
+        cpack -B {packagedir} -C {buildtype}
     """)
 
     if result != 0:

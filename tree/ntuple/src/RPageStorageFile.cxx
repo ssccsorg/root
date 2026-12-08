@@ -86,7 +86,7 @@ ROOT::Internal::RPageSinkFile::RPageSinkFile(std::unique_ptr<ROOT::Internal::RNT
 
 ROOT::Internal::RPageSinkFile::~RPageSinkFile() {}
 
-void ROOT::Internal::RPageSinkFile::InitImpl(unsigned char *serializedHeader, std::uint32_t length)
+void ROOT::Internal::RPageSinkFile::CommitHeaderImpl(const unsigned char *serializedHeader, std::uint32_t length)
 {
    auto zipBuffer = MakeUninitArray<unsigned char>(length);
    auto szZipHeader =
@@ -128,7 +128,7 @@ void ROOT::Internal::RPageSinkFile::UpdateSchema(const ROOT::Internal::RNTupleMo
 }
 
 inline ROOT::RNTupleLocator
-ROOT::Internal::RPageSinkFile::WriteSealedPage(const RPageStorage::RSealedPage &sealedPage, std::size_t bytesPacked)
+ROOT::Internal::RPageSinkFile::WriteSealedPage(const RSealedPage &sealedPage, std::size_t bytesPacked)
 {
    std::uint64_t offsetData;
    {
@@ -146,7 +146,7 @@ ROOT::Internal::RPageSinkFile::WriteSealedPage(const RPageStorage::RSealedPage &
 }
 
 ROOT::RNTupleLocator ROOT::Internal::RPageSinkFile::CommitSealedPageImpl(ROOT::DescriptorId_t physicalColumnId,
-                                                                         const RPageStorage::RSealedPage &sealedPage)
+                                                                         const RSealedPage &sealedPage)
 {
    const auto nBits = fDescriptorBuilder.GetDescriptor().GetColumnDescriptor(physicalColumnId).GetBitsOnStorage();
    const auto bytesPacked = (nBits * sealedPage.GetNElements() + 7) / 8;
@@ -180,10 +180,9 @@ void ROOT::Internal::RPageSinkFile::CommitBatchOfPages(CommitBatch &batch, std::
 }
 
 std::vector<ROOT::RNTupleLocator>
-ROOT::Internal::RPageSinkFile::CommitSealedPageVImpl(std::span<RPageStorage::RSealedPageGroup> ranges,
-                                                     const std::vector<bool> &mask)
+ROOT::Internal::RPageSinkFile::CommitSealedPageVImpl(std::span<RSealedPageGroup> ranges, const std::vector<bool> &mask)
 {
-   const std::uint64_t maxKeySize = fOptions->GetMaxKeySize();
+   const std::uint64_t maxKeySize = GetWriteOptions().GetMaxKeySize();
 
    CommitBatch batch{};
    std::vector<RNTupleLocator> locators;
@@ -420,7 +419,7 @@ void ROOT::Internal::RPageSourceFile::LoadStructureImpl()
    // If we constructed the page source with (ntuple name, path), we need to find the anchor first.
    // Otherwise, the page source was created by OpenFromAnchor()
    if (!fAnchor) {
-      fAnchor = fReader.GetNTuple(fNTupleName).Unwrap();
+      fAnchor = fReader.GetNTuple(GetNTupleName()).Unwrap();
       // We couple finding the RNTuple anchor to loading the streamer infos.
       // If we already have the anchor, we must have opened the file before (either through TFile or by the source of
       // OpenWithDifferentAnchor(), in which case we already loaded the streamer info) .
@@ -524,7 +523,7 @@ void ROOT::Internal::RPageSourceFile::LoadSealedPageImpl(const RNTupleLocator &l
 
 std::unique_ptr<ROOT::Internal::RPageSource> ROOT::Internal::RPageSourceFile::CloneImpl() const
 {
-   auto clone = new RPageSourceFile(fNTupleName, fOptions);
+   auto clone = new RPageSourceFile(GetNTupleName(), GetReadOptions());
    clone->fFile = fFile->Clone();
    clone->fReader = ROOT::Internal::RMiniFileReader(clone->fFile.get());
    return std::unique_ptr<RPageSourceFile>(clone);
@@ -552,7 +551,8 @@ ROOT::Internal::RPageSourceFile::PrepareSingleCluster(const RCluster::RKey &clus
          const auto &pageLocator = pageInfo.GetLocator();
          if (pageLocator.GetType() == RNTupleLocator::kTypeUnknown)
             throw RException(R__FAIL("tried to read a page with an unknown locator"));
-         const auto nBytes = pageLocator.GetNBytesOnStorage() + pageInfo.HasChecksum() * kNBytesPageChecksum;
+         const auto nBytes =
+            pageLocator.GetNBytesOnStorage() + pageInfo.HasChecksum() * RSealedPage::kNBytesPageChecksum;
          activeSize += nBytes;
          onDiskPages.push_back({physicalColumnId, pageNo, pageLocator.GetPosition<std::uint64_t>(), nBytes, 0});
       });

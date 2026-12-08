@@ -15,15 +15,29 @@
 #include <ROOT/REveTrans.hxx>
 #include <ROOT/REveRenderData.hxx>
 
-#include <nlohmann/json.hpp>
-
 using namespace ROOT::Experimental;
 
 /** \class REveTrackProjected
 \ingroup REve
 Projected copy of a REveTrack.
-*/
 
+A projection with several sub-spaces, RhoZ, breaks the track where it
+crosses from one to the other: MakeTrack() ends the piece at the bisected
+point on one side and starts the next one at the point on the other side.
+fBreakPoints holds the index of the first point of each piece after the
+first, and the number of points as the end of the last.
+
+The render data is REveLine's one stroke through the projected points, cut
+at fBreakPoints through REveZLinesData::AddPath(): no segment joins the last
+point of a piece to the first point of the next, whose first segment has the
+break flag, and the free end of each piece takes its chord as the tangent.
+The projected points have no directions, as a momentum does not project, so
+the stroke is always the curve through them, whatever the track's smooth
+flag; BuildRenderData() passes no segment flags. The points MakeTrack() adds
+on the chords between the propagated points are projected too, so with a
+propagator of coarse steps the projected track follows those chords, with
+rounded corners, and not the projection of the curve.
+*/
 
 REveTrackProjected::~REveTrackProjected()
 {
@@ -44,7 +58,6 @@ void REveTrackProjected::SetProjection(REveProjectionManager* mng, REveProjectab
 
    REveTrack* otrack = dynamic_cast<REveTrack*>(fProjectable);
    SetTrackParams(*otrack);
-   SetLockPoints(otrack->GetLockPoints());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -123,13 +136,10 @@ void REveTrackProjected::MakeTrack(Bool_t recurse)
 
    fPathMarks.clear();
    SetPathMarks(*otrack);
-   if (GetLockPoints() || otrack->GetSize() > 0)
-   {
+   if (otrack->GetSize() > 0) {
       ClonePoints(*otrack);
       fLastPMIdx = otrack->GetLastPMIdx();
-   }
-   else
-   {
+   } else {
       REveTrack::MakeTrack(recurse);
    }
    if (fSize == 0) return; // All points can be outside of MaxR / MaxZ limits.
@@ -210,6 +220,13 @@ void REveTrackProjected::MakeTrack(Bool_t recurse)
    }
    delete [] fOrigPnts;
    fOrigPnts = nullptr;
+
+   // The projected points have none of the model's directions, path lengths
+   // and kinks, which ClonePoints() or REveTrack::MakeTrack() above may have
+   // left.
+   fDirections.clear();
+   fPathLengths.clear();
+   fKinks.clear();
 
    // Project path-marks
    for (auto &pm: fPathMarks)
@@ -312,27 +329,17 @@ void REveTrackListProjected::SetDepth(Float_t d, REveElement *el)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Creates client representation.
-
-Int_t REveTrackProjected::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
-{
-   Int_t ret = REveTrack::WriteCoreJson(j, rnr_offset);
-
-   if (j.contains("render_data"))
-      j["render_data"]["break_point_size"] = fBreakPoints.size();
-
-   return ret;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Creates client rendering info.
+/// Write the render data, one stroke through the projected points without
+/// directions, broken at the break points, see the class description. A track
+/// whose points were not made by MakeTrack() has no break points and is drawn
+/// as one piece.
 
 void REveTrackProjected::BuildRenderData()
 {
-   REveTrack::BuildRenderData();
-
-   if (fRenderData && !fBreakPoints.empty()) {
-      fRenderData->Reserve(0, 0, fBreakPoints.size());
-      fRenderData->PushI(fBreakPoints);
-   }
+   // fBreakPoints ends with the number of points, which starts no piece.
+   std::vector<int> breaks;
+   for (auto b : fBreakPoints)
+      if ((Int_t)b < fSize)
+         breaks.push_back((int)b);
+   BuildStrokeRenderData(nullptr, nullptr, nullptr, &breaks, 0);
 }

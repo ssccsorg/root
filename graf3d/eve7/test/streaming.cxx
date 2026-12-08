@@ -49,15 +49,16 @@ REX::REvePointSet *MakePoints(const char *name, int n)
 
 } // namespace
 
-// Core fields and render data of a point set; the layout depends on the
-// renderer, RCore packs the points into a texture.
+// Core fields and render data of a point set; the points are the entry `pts`,
+// held in a texture.
 TEST(REveStreaming, PointSet)
 {
-   auto eve = REX::REveManager::Create();
+   REX::REveManager::Create();
    auto ps = MakePoints("points", 10);
 
-   nlohmann::json j;
-   int bin = ps->WriteCoreJson(j, 0);
+   REX::REveJson rj;
+   int bin = ps->WriteCoreJson(rj, 0);
+   auto j = nlohmann::json::parse(rj.dump());
 
    EXPECT_EQ(j["_typename"], "ROOT::Experimental::REvePointSet");
    EXPECT_EQ(j["fName"], "points");
@@ -68,18 +69,26 @@ TEST(REveStreaming, PointSet)
 
    ASSERT_NE(ps->GetRenderData(), nullptr);
    EXPECT_EQ(bin, ps->GetRenderData()->GetBinarySize());
-   EXPECT_EQ(bin % 4, 0);
+   EXPECT_EQ(bin % REX::REveRenderData::kAlign, 0);
+   EXPECT_EQ(rd["size"], bin);
 
-   if (eve->IsRCore()) {
-      // One texel of 4 floats per point.
-      EXPECT_EQ(j["fSize"], 10);
-      int tx = j["fTexX"], ty = j["fTexY"];
-      EXPECT_GE(tx * ty, 10);
-      EXPECT_EQ(rd["vert_size"], 4 * tx * ty);
-      EXPECT_EQ(rd["norm_size"], 0);
-   } else {
-      EXPECT_EQ(rd["vert_size"], 30);
-   }
+   ASSERT_TRUE(rd["entries"].contains("pts"));
+   EXPECT_EQ(rd["entries"].size(), 1u);
+   auto &pts = rd["entries"]["pts"];
+   EXPECT_EQ(pts["type"], "f32");
+   EXPECT_EQ(pts["offset"], 0);
+
+   // One texel of 4 floats per point; the entry, not the core JSON, carries
+   // the number of points and the texture size.
+   EXPECT_EQ(pts["item_size"], 4);
+   EXPECT_EQ(pts["count"], 10);
+   EXPECT_EQ(pts["tex"]["format"], "rgba32f");
+   int tw = pts["tex"]["w"], th = pts["tex"]["h"];
+   EXPECT_GE(tw * th, 10);
+   EXPECT_EQ(pts["bytes"], 16 * tw * th);
+   EXPECT_FALSE(j.contains("fSize"));
+   EXPECT_FALSE(j.contains("fTexX"));
+   EXPECT_FALSE(j.contains("fTexY"));
 
    // The bounding box, min then max, in the core fields.
    ASSERT_TRUE(j.contains("bbox"));
@@ -94,8 +103,9 @@ TEST(REveStreaming, CoreFieldsOnly)
    REX::REveManager::Create();
    auto ps = MakePoints("points", 3);
 
-   nlohmann::json j;
-   EXPECT_EQ(ps->WriteCoreJson(j, -1), 0);
+   REX::REveJson rj;
+   EXPECT_EQ(ps->WriteCoreJson(rj, -1), 0);
+   auto j = nlohmann::json::parse(rj.dump());
    EXPECT_FALSE(j.contains("render_data"));
    EXPECT_EQ(ps->GetRenderData(), nullptr);
    EXPECT_TRUE(j.contains("fMainColor"));
@@ -111,8 +121,9 @@ TEST(REveStreaming, TextFields)
    t->SetFontSize(0.03f);
    t->SetTextAlign(REX::REveText::kCenterH, REX::REveText::kBottom);
 
-   nlohmann::json j;
-   EXPECT_EQ(t->WriteCoreJson(j, -1), 0);
+   REX::REveJson rj;
+   EXPECT_EQ(t->WriteCoreJson(rj, -1), 0);
+   auto j = nlohmann::json::parse(rj.dump());
    EXPECT_EQ(j["fText"], "hello");
    EXPECT_EQ(j["fFont"], "LiberationSerif-Regular");
    EXPECT_FLOAT_EQ(j["fFontSize"].get<float>(), 0.03f);
@@ -162,17 +173,41 @@ TEST(REveStreaming, SceneStream)
    EXPECT_EQ((int)s->GetOutputBinary().size(), ps_bin + ls_bin);
    EXPECT_EQ(j[2]["render_data"]["rnr_offset"], 0);
    EXPECT_EQ(j[3]["render_data"]["rnr_offset"], ps_bin);
+   EXPECT_EQ(j[2]["render_data"]["size"], ps_bin);
+   EXPECT_EQ(j[3]["render_data"]["size"], ls_bin);
 
-   // The binary starts with the vertices of the first element.
-   float v[3];
-   std::memcpy(v, s->GetOutputBinary().data(), sizeof(v));
-   EXPECT_FLOAT_EQ(v[0], 0.f);
-   std::memcpy(v, s->GetOutputBinary().data() + 4 * sizeof(float), sizeof(v));
-   if (REX::gEve->IsRCore()) {
-      // Second texel: point 1.
-      EXPECT_FLOAT_EQ(v[0], 1.f);
-      EXPECT_FLOAT_EQ(v[1], 2.f);
-      EXPECT_FLOAT_EQ(v[2], 3.f);
+   // Every entry starts on a 16-byte boundary of the blob, and the line set's
+   // first vertex is where rnr_offset plus its entry offset say.
+   for (int i : {2, 3}) {
+      auto &rd = j[i]["render_data"];
+      for (auto &[tag, e] : rd["entries"].items())
+         EXPECT_EQ((rd["rnr_offset"].get<int>() + e["offset"].get<int>()) % REX::REveRenderData::kAlign, 0) << tag;
+   }
+   {
+      auto &rd = j[3]["render_data"];
+      float lv[6];
+      std::memcpy(lv,
+                  s->GetOutputBinary().data() + rd["rnr_offset"].get<int>() + rd["entries"]["pos"]["offset"].get<int>(),
+                  sizeof(lv));
+      EXPECT_FLOAT_EQ(lv[3], 1.f);
+      EXPECT_FLOAT_EQ(lv[4], 1.f);
+      EXPECT_FLOAT_EQ(lv[5], 1.f);
+   }
+
+   // The point set's `pts` entry, where rnr_offset plus its entry offset say:
+   // the first texel is point 0, the second point 1.
+   {
+      auto &rd = j[2]["render_data"];
+      auto &pts = rd["entries"]["pts"];
+      EXPECT_EQ(pts["count"], 5);
+      float v[8];
+      std::memcpy(v, s->GetOutputBinary().data() + rd["rnr_offset"].get<int>() + pts["offset"].get<int>(), sizeof(v));
+      EXPECT_FLOAT_EQ(v[0], 0.f);
+      EXPECT_FLOAT_EQ(v[3], 0.f);
+      EXPECT_FLOAT_EQ(v[4], 1.f);
+      EXPECT_FLOAT_EQ(v[5], 2.f);
+      EXPECT_FLOAT_EQ(v[6], 3.f);
+      EXPECT_FLOAT_EQ(v[7], 0.f);
    }
 }
 
@@ -228,8 +263,9 @@ TEST(REveStreaming, EmptyElementsHaveNoBox)
 
    for (REX::REveElement *e : {(REX::REveElement *)ps, (REX::REveElement *)ls}) {
       EXPECT_EQ(e->AssertBBox(), REX::REveElement::kBBoxNone);
-      nlohmann::json j;
-      EXPECT_EQ(e->WriteCoreJson(j, 0), 0);
+      REX::REveJson rj;
+      EXPECT_EQ(e->WriteCoreJson(rj, 0), 0);
+      auto j = nlohmann::json::parse(rj.dump());
       EXPECT_FALSE(j.contains("render_data"));
       EXPECT_FALSE(j.contains("bbox"));
    }
@@ -245,8 +281,9 @@ TEST(REveStreaming, TextNotInWorld)
    auto t = new REX::REveText("label");
    t->SetText("hello");
 
-   nlohmann::json j;
-   t->WriteCoreJson(j, 0);
+   REX::REveJson rj;
+   t->WriteCoreJson(rj, 0);
+   auto j = nlohmann::json::parse(rj.dump());
    EXPECT_FALSE(j.contains("bbox"));
    EXPECT_EQ(j["bbox_not_in_world"], true);
 
@@ -266,8 +303,9 @@ TEST(REveStreaming, BoxTransAndBBox)
       b->SetVertex(i, v[i][0], v[i][1], v[i][2]);
    b->RefMainTrans().SetPos(100, 200, 300);
 
-   nlohmann::json j;
-   b->WriteCoreJson(j, 0);
+   REX::REveJson rj;
+   b->WriteCoreJson(rj, 0);
+   auto j = nlohmann::json::parse(rj.dump());
    ASSERT_TRUE(j.contains("render_data"));
    EXPECT_FALSE(j["render_data"].contains("trans_size"));
    ASSERT_TRUE(j["matrix"].is_string());
@@ -386,7 +424,7 @@ TEST(REveStreaming, BoxSetCornerAdders)
    expectBox(scaled, {-10, 0, 0}, {11, 12, 13});
 
    // The first texel holds the centre and the second the half size.
-   nlohmann::json j;
+   REX::REveJson j;
    const int bin = scaled->WriteCoreJson(j, 0);
    std::vector<float> buf(bin / sizeof(float));
    scaled->GetRenderData()->Write(reinterpret_cast<char *>(buf.data()), bin);
@@ -407,13 +445,15 @@ TEST(REveStreaming, EmptiedElementSendsNoRenderData)
    REX::REveManager::Create();
    auto ps = MakePoints("points", 5);
 
-   nlohmann::json j;
-   ps->WriteCoreJson(j, 0);
+   REX::REveJson rj;
+   ps->WriteCoreJson(rj, 0);
+   auto j = nlohmann::json::parse(rj.dump());
    ASSERT_TRUE(j.contains("render_data"));
 
    ps->Reset(0);
-   nlohmann::json je;
-   EXPECT_EQ(ps->WriteCoreJson(je, 0), 0);
+   REX::REveJson rje;
+   EXPECT_EQ(ps->WriteCoreJson(rje, 0), 0);
+   auto je = nlohmann::json::parse(rje.dump());
    EXPECT_FALSE(je.contains("render_data"));
    EXPECT_FALSE(je.contains("bbox"));
    EXPECT_EQ(ps->GetRenderData(), nullptr);
@@ -456,11 +496,35 @@ TEST(REveStreaming, GroupingElementNoBBox)
    REX::REveManager::Create();
    auto g = new REX::REveElement("group");
 
-   nlohmann::json j;
-   g->WriteCoreJson(j, 0);
+   REX::REveJson rj;
+   g->WriteCoreJson(rj, 0);
+   auto j = nlohmann::json::parse(rj.dump());
    EXPECT_FALSE(j.contains("render_data"));
    EXPECT_FALSE(j.contains("bbox"));
    EXPECT_EQ(g->AssertBBox(), REX::REveElement::kBBoxNone);
 
    delete g;
+}
+
+// A scene of texts streams no binary message, and each text still has the
+// render data that names its maker, at offset 0.
+TEST(REveStreaming, TextSceneHasNoBinary)
+{
+   auto s = REX::REveManager::Create()->SpawnNewScene("text_stream");
+   s->AddElement(new REX::REveText("one"));
+   s->AddElement(new REX::REveText("two"));
+
+   s->StreamElements();
+   auto j = nlohmann::json::parse(s->GetOutputJson());
+   // Header, scene, two texts, and the trailer with the server time.
+   ASSERT_EQ(j.size(), 5u);
+   EXPECT_EQ(j[0]["fTotalBinarySize"], 0);
+   EXPECT_TRUE(s->GetOutputBinary().empty());
+   for (int i : {2, 3}) {
+      auto &rd = j[i]["render_data"];
+      EXPECT_EQ(rd["rnr_func"], "makeZText") << i;
+      EXPECT_EQ(rd["rnr_offset"], 0) << i;
+      EXPECT_EQ(rd["size"], 0) << i;
+      EXPECT_TRUE(rd["entries"].empty()) << i;
+   }
 }

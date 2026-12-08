@@ -13,6 +13,7 @@
 #define ROOT_REveBoxSet
 
 #include "ROOT/REveDigitSet.hxx"
+#include "ROOT/REveRenderData.hxx"
 #include "ROOT/REveVector.hxx"
 
 class TGeoMatrix;
@@ -72,11 +73,9 @@ protected:
 
    Bool_t fDrawConeCap{false}; // Close the base of a cone.
 
-   int fTexX{0}, fTexY{0}; // Size of the instance-data texture.
-
    static Int_t SizeofAtom(EBoxType_e bt);
    void InstanceHalfSize(const DigitBase_t &digit, Float_t half[3]) const;
-   void WriteShapeData(REveDigitSet::DigitBase_t &digit);
+   void WriteShapeData(REveDigitSet::DigitBase_t &digit, REveRenderData::Entry &entry);
    unsigned int GetColorFromDigit(REveDigitSet::DigitBase_t &digit);
    float GetColorFromDigitAsFloat(REveDigitSet::DigitBase_t &digit);
 
@@ -133,7 +132,7 @@ public:
    Int_t GetBoxSkip()   const { return fBoxSkip; }
    void  SetBoxSkip(Int_t bs) { fBoxSkip = bs; }
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
    void  BuildRenderData() override;
 
    bool Instanced();

@@ -31,7 +31,10 @@ public:
    } fCounters{};
 
 protected:
-   ColumnHandle_t AddColumn(ROOT::DescriptorId_t, ROOT::Internal::RColumn &) final { return {}; }
+   ROOT::DescriptorId_t AddColumn(ROOT::DescriptorId_t, const ROOT::Internal::RColumn &) final
+   {
+      return ROOT::kInvalidDescriptorId;
+   }
 
    const RNTupleDescriptor &GetDescriptor() const final
    {
@@ -39,18 +42,20 @@ protected:
       return descriptor;
    }
 
-   ROOT::NTupleSize_t GetNEntries() const final { return 0; }
-
    void InitImpl(RNTupleModel &) final {}
    void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &, ROOT::NTupleSize_t) final {}
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &) final {}
-   void CommitSuppressedColumn(ColumnHandle_t) final {}
-   void CommitPage(ColumnHandle_t /*columnHandle*/, const RPage & /*page*/) final { fCounters.fNCommitPage++; }
-   void CommitSealedPage(ROOT::DescriptorId_t, const RPageStorage::RSealedPage &) final
+   void CommitSuppressedColumn(ROOT::DescriptorId_t) final {}
+   void
+   CommitPage(ROOT::DescriptorId_t, const ROOT::Internal::RColumnElementBase &, const ROOT::Internal::RPage &) final
+   {
+      fCounters.fNCommitPage++;
+   }
+   void CommitSealedPage(ROOT::DescriptorId_t, const ROOT::Internal::RSealedPage &) final
    {
       fCounters.fNCommitSealedPage++;
    }
-   void CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup>) override { fCounters.fNCommitSealedPageV++; }
+   void CommitSealedPageV(std::span<ROOT::Internal::RSealedPageGroup>) override { fCounters.fNCommitSealedPageV++; }
    RStagedCluster StageCluster(ROOT::NTupleSize_t) final { return {}; }
    void CommitStagedClusters(std::span<RStagedCluster>) final {}
    void CommitClusterGroup() final {}

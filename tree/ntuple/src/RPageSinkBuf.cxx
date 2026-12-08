@@ -28,6 +28,13 @@ using ROOT::Experimental::Detail::RNTuplePlainCounter;
 using ROOT::Experimental::Detail::RNTuplePlainTimer;
 using ROOT::Experimental::Detail::RNTupleTickCounter;
 
+void ROOT::Internal::RPageSinkBuf::WaitForAllTasks()
+{
+   if (!fTaskScheduler)
+      return;
+   fTaskScheduler->Wait();
+}
+
 void ROOT::Internal::RPageSinkBuf::RColumnBuf::DropBufferedPages()
 {
    fBufferedPages.clear();
@@ -55,15 +62,12 @@ ROOT::Internal::RPageSinkBuf::RPageSinkBuf(std::unique_ptr<RPageSink> inner)
 ROOT::Internal::RPageSinkBuf::~RPageSinkBuf()
 {
    // Wait for unterminated tasks, if any, as they may still hold a reference to `this`.
-   // This cannot be moved to the base class destructor, given non-static members have been destroyed by the time the
-   // base class destructor is invoked.
    WaitForAllTasks();
 }
 
-ROOT::Internal::RPageStorage::ColumnHandle_t
-ROOT::Internal::RPageSinkBuf::AddColumn(ROOT::DescriptorId_t /*fieldId*/, ROOT::Internal::RColumn &column)
+ROOT::DescriptorId_t ROOT::Internal::RPageSinkBuf::AddColumn(ROOT::DescriptorId_t /*fieldId*/, const RColumn &)
 {
-   return ColumnHandle_t{fNColumns++, &column};
+   return fNColumns++;
 }
 
 void ROOT::Internal::RPageSinkBuf::ConnectFields(const std::vector<ROOT::RFieldBase *> &fields,
@@ -149,22 +153,21 @@ void ROOT::Internal::RPageSinkBuf::UpdateExtraTypeInfo(const ROOT::RExtraTypeInf
    fInnerSink->UpdateExtraTypeInfo(extraTypeInfo);
 }
 
-void ROOT::Internal::RPageSinkBuf::CommitSuppressedColumn(ColumnHandle_t columnHandle)
+void ROOT::Internal::RPageSinkBuf::CommitSuppressedColumn(DescriptorId_t physicalColumnId)
 {
-   fSuppressedColumns.emplace_back(columnHandle);
+   fSuppressedColumns.emplace_back(physicalColumnId);
 }
 
-void ROOT::Internal::RPageSinkBuf::CommitPage(ColumnHandle_t columnHandle, const RPage &page)
+void ROOT::Internal::RPageSinkBuf::CommitPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem,
+                                              const RPage &page)
 {
-   auto colId = columnHandle.fPhysicalId;
-   const auto &element = *columnHandle.fColumn->GetElement();
-
    // Safety: References are guaranteed to be valid until the element is destroyed. In other words, all buffered page
    // elements are valid until DropBufferedPages().
-   auto &zipItem = fBufferedColumns.at(colId).BufferPage(columnHandle);
-   std::size_t maxSealedPageBytes = page.GetNBytes() + GetWriteOptions().GetEnablePageChecksums() * kNBytesPageChecksum;
+   auto &zipItem = fBufferedColumns.at(physicalColumnId).BufferPage();
+   std::size_t maxSealedPageBytes =
+      page.GetNBytes() + GetWriteOptions().GetEnablePageChecksums() * RSealedPage::kNBytesPageChecksum;
    // Do not allocate the buffer yet, in case of IMT we only need it once the task is started.
-   auto &sealedPage = fBufferedColumns.at(colId).RegisterSealedPage();
+   auto &sealedPage = fBufferedColumns.at(physicalColumnId).RegisterSealedPage();
 
    auto allocateBuf = [&zipItem, maxSealedPageBytes]() {
       zipItem.fBuf = MakeUninitArray<unsigned char>(maxSealedPageBytes);
@@ -193,7 +196,7 @@ void ROOT::Internal::RPageSinkBuf::CommitPage(ColumnHandle_t columnHandle, const
       // Seal the page right now, avoiding the allocation and copy, but making sure that the page buffer is not aliased.
       RSealPageConfig config;
       config.fPage = &page;
-      config.fElement = &element;
+      config.fElement = &elem;
       config.fCompressionSettings = GetWriteOptions().GetCompression();
       config.fWriteChecksum = GetWriteOptions().GetEnablePageChecksums();
       config.fAllowAlias = false;
@@ -212,7 +215,7 @@ void ROOT::Internal::RPageSinkBuf::CommitPage(ColumnHandle_t columnHandle, const
    fBufferedUncompressed += page.GetNBytes();
 
    // TODO avoid frequent (de)allocations by holding on to allocated buffers in RColumnBuf
-   zipItem.fPage = fPageAllocator->NewPage(page.GetElementSize(), page.GetNElements());
+   zipItem.fPage = fPageAllocator.NewPage(page.GetElementSize(), page.GetNElements());
    // make sure the page is aware of how many elements it will have
    zipItem.fPage.GrowUnchecked(page.GetNElements());
    assert(zipItem.fPage.GetNBytes() == page.GetNBytes());
@@ -221,7 +224,7 @@ void ROOT::Internal::RPageSinkBuf::CommitPage(ColumnHandle_t columnHandle, const
    fCounters->fParallelZip.SetValue(1);
    // Thread safety: Each thread works on a distinct zipItem which owns its
    // compression buffer.
-   fTaskScheduler->AddTask([this, &zipItem, &sealedPage, &element, allocateBuf, shrinkSealedPage] {
+   fTaskScheduler->AddTask([this, &zipItem, &sealedPage, &elem, allocateBuf, shrinkSealedPage] {
       // The task will consume the uncompressed page. Decrease the atomic counter early so that more work has arrived
       // when we are done.
       fBufferedUncompressed -= zipItem.fPage.GetNBytes();
@@ -229,7 +232,7 @@ void ROOT::Internal::RPageSinkBuf::CommitPage(ColumnHandle_t columnHandle, const
       allocateBuf();
       RSealPageConfig config;
       config.fPage = &zipItem.fPage;
-      config.fElement = &element;
+      config.fElement = &elem;
       config.fCompressionSettings = GetWriteOptions().GetCompression();
       config.fWriteChecksum = GetWriteOptions().GetEnablePageChecksums();
       // Make sure the page buffer is not aliased so that we can free the uncompressed page.
@@ -251,8 +254,7 @@ void ROOT::Internal::RPageSinkBuf::CommitSealedPage(ROOT::DescriptorId_t /*physi
    throw RException(R__FAIL("should never commit sealed pages to RPageSinkBuf"));
 }
 
-void ROOT::Internal::RPageSinkBuf::CommitSealedPageV(
-   std::span<ROOT::Internal::RPageStorage::RSealedPageGroup> /*ranges*/)
+void ROOT::Internal::RPageSinkBuf::CommitSealedPageV(std::span<ROOT::Internal::RSealedPageGroup> /*ranges*/)
 {
    throw RException(R__FAIL("should never commit sealed pages to RPageSinkBuf"));
 }
@@ -267,10 +269,10 @@ void ROOT::Internal::RPageSinkBuf::FlushClusterImpl(const std::function<void(voi
 
    std::vector<RSealedPageGroup> toCommit;
    toCommit.reserve(fBufferedColumns.size());
-   for (auto &bufColumn : fBufferedColumns) {
-      R__ASSERT(bufColumn.HasSealedPagesOnly());
-      const auto &sealedPages = bufColumn.GetSealedPages();
-      toCommit.emplace_back(bufColumn.GetHandle().fPhysicalId, sealedPages.cbegin(), sealedPages.cend());
+   for (std::size_t physicalColumnId = 0; physicalColumnId < fBufferedColumns.size(); ++physicalColumnId) {
+      R__ASSERT(fBufferedColumns[physicalColumnId].HasSealedPagesOnly());
+      const auto &sealedPages = fBufferedColumns[physicalColumnId].GetSealedPages();
+      toCommit.emplace_back(physicalColumnId, sealedPages.cbegin(), sealedPages.cend());
    }
 
    {
@@ -278,8 +280,8 @@ void ROOT::Internal::RPageSinkBuf::FlushClusterImpl(const std::function<void(voi
       RNTuplePlainTimer timer(fCounters->fTimeWallCriticalSection, fCounters->fTimeCpuCriticalSection);
       fInnerSink->CommitSealedPageV(toCommit);
 
-      for (auto handle : fSuppressedColumns)
-         fInnerSink->CommitSuppressedColumn(handle);
+      for (auto physicalColumnId : fSuppressedColumns)
+         fInnerSink->CommitSuppressedColumn(physicalColumnId);
       fSuppressedColumns.clear();
 
       FlushClusterFn();
@@ -324,9 +326,9 @@ ROOT::Internal::RNTupleLink ROOT::Internal::RPageSinkBuf::CommitDatasetImpl()
    return fInnerSink->CommitDataset();
 }
 
-ROOT::Internal::RPage ROOT::Internal::RPageSinkBuf::ReservePage(ColumnHandle_t columnHandle, std::size_t nElements)
+ROOT::Internal::RPage ROOT::Internal::RPageSinkBuf::ReservePage(RWriteColumn &column, std::size_t nElements)
 {
-   return fInnerSink->ReservePage(columnHandle, nElements);
+   return fInnerSink->ReservePage(column, nElements);
 }
 
 std::unique_ptr<ROOT::Internal::RPageSink>

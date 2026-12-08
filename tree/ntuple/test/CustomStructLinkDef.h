@@ -186,4 +186,14 @@
 #pragma link C++ class OverAligned+;
 #pragma link C++ class AlignmentEnvelope+;
 
+#pragma link C++ class CustomMergeBasic+;
+#pragma link C++ class CustomMergeVec+;
+#pragma link C++ class std::vector<CustomMergeVec>+;
+#pragma link C++ class CustomMergeMap+;
+#pragma link C++ class std::map<std::string, CustomMergeMap>+;
+#pragma link C++ class CustomMergeSet+;
+#pragma link C++ class std::set<CustomMergeSet>+;
+#pragma link C++ class CustomMergePair+;
+#pragma link C++ class std::pair<CustomMergePair, CustomMergePair>+;
+
 #endif

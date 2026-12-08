@@ -2,7 +2,7 @@
 
 // TODO: add dependency from JSROOT components
 
-sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
+sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], function(EveManager, ElementMaker) {
 
    "use strict";
 
@@ -33,37 +33,35 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
 
          // register ourself for scene events
          this.mgr.RegisterSceneReceiver(this.id, this);
-
-         if(this.mgr.is_rcore) {
-            this.SelectElement = this.SelectElementRCore;
-            this.UnselectElement = this.UnselectElementRCore;
-         } else {
-            this.SelectElement = this.SelectElementStd;
-            this.UnselectElement = this.UnselectElementStd;
-         }
       }
 
       //==============================================================================
       // Render object creation / management
       //==============================================================================
 
+      /** Make the drawing of `elem` through the maker class registered for
+        * its rnr_func. An rnr_func without a class is logged as an error and
+        * the element is not drawn. The drawing keeps its maker in `maker`, and
+        * the maker the drawing in `obj3d`. */
       makeGLRepresentation(elem) {
          if (!elem.render_data) return null;
 
          try {
             let fname = elem.render_data.rnr_func;
-            let obj3d = this.creator[fname](elem, elem.render_data);
+            let Maker = ElementMaker.get(fname);
+            if (!Maker) {
+               console.error("EveScene: no maker class registered for rnr_func " + fname +
+                             ", element " + elem.fName + " (" + elem.fElementId + ") is not drawn");
+               return null;
+            }
+            let maker = new Maker(this, elem);
+            let obj3d = maker.build(elem.render_data);
 
             if (obj3d) {
-               // Used by JSRoot
-               obj3d._typename = this.creator.GenerateTypeName(obj3d);
-
                obj3d.eve_el = elem; // reference to the EveElement
                obj3d.scene = this;  // required for change processing, esp. highlight/selection
-
-               // SL: this is just identifier for highlight, required to show items on other places, set in creator
-               obj3d.geo_object = elem.fMasterId || elem.fElementId;
-               obj3d.geo_name = elem.fName; // used for highlight
+               obj3d.maker = maker;
+               maker.obj3d = obj3d;
 
                return obj3d;
             }
@@ -78,6 +76,19 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          return this.id2obj_map.get(elementId);
       }
 
+      /** Tell the maker of drawing `obj3d` that the drawing is dropped. */
+      disposeDrawing(obj3d)
+      {
+         if (obj3d && obj3d.maker) obj3d.maker.dispose();
+      }
+
+      /** Dispose of every drawing in id2obj_map, before the map is cleared. */
+      disposeAllDrawings()
+      {
+         for (let obj3d of this.id2obj_map.values())
+            this.disposeDrawing(obj3d);
+      }
+
       //------------------------------------------------------------------------
       // The element tree
       //
@@ -89,9 +100,6 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       //
       // Motion moves nodes, and a scene's box is the server boxes moved by the
       // world matrices of their nodes.
-      //
-      // three.js has no `self` and `visibleChildren`. There the node helpers
-      // keep the children's nodes in a `kids` object and use its `visible`.
       //------------------------------------------------------------------------
 
       /** A new group node for `elem`, with its matrix. It has no eve_el, so
@@ -99,7 +107,6 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       makeNode(elem)
       {
          let node = this.glctrl.viewer.make_object("el " + elem.fElementId);
-         if (!this.mgr.is_rcore) node.eve_group = true;
          this.setNodeMatrix(node, elem);
          this.nodeSetChildrenVisible(node, elem.fRnrChildren);
          return node;
@@ -108,43 +115,20 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       /** Add `child` to `node`, a group node or the scene container. */
       nodeAdd(node, child)
       {
-         if (this.mgr.is_rcore || !node.eve_group) { node.add(child); return; }
-         if (!node.eve_kids) {
-            node.eve_kids = this.glctrl.viewer.make_object("kids");
-            node.eve_kids.eve_owner = node;
-            node.eve_kids.visible = node.eve_vis_children !== false;
-            node.add(node.eve_kids);
-         }
-         node.eve_kids.add(child);
-      }
-
-      /** The node `child` belongs to; on three.js the group, not its `kids`. */
-      nodeParent(child)
-      {
-         let p = child.parent;
-         return (p && p.eve_owner) || p;
+         node.add(child);
       }
 
       /** Make `obj` the drawing of group node `node`, at identity, in place of
         * the previous one; null removes it. */
       nodeSetSelf(node, obj)
       {
-         if (this.mgr.is_rcore) { node.self = obj; return; }
-         if (node.eve_self) node.remove(node.eve_self);
-         node.eve_self = obj;
-         if (!obj) return;
-         node.add(obj);
-         obj.matrix.identity();
-         obj.matrixAutoUpdate = false;
-         obj.updateMatrixWorld(true);
+         node.self = obj;
       }
 
       /** Show or hide the children of group node `node`; not its drawing. */
       nodeSetChildrenVisible(node, vis)
       {
-         if (this.mgr.is_rcore) { node.visibleChildren = vis; return; }
-         node.eve_vis_children = vis;
-         if (node.eve_kids) node.eve_kids.visible = vis;
+         node.visibleChildren = vis;
       }
 
       /** Replace `obj`, the own node of `elem`, by a group node with `obj` as
@@ -152,18 +136,11 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       wrapInGroup(obj, elem)
       {
          let node = this.glctrl.viewer.make_object("el " + elem.fElementId);
-         if (this.mgr.is_rcore) {
-            node.setMatrixFromArray(obj.matrix.elements);
-         } else {
-            node.eve_group = true;
-            node.matrix.copy(obj.matrix);
-            node.matrixAutoUpdate = false;
-         }
+         node.setMatrixFromArray(obj.matrix.elements);
          this.nodeSetChildrenVisible(node, elem.fRnrChildren);
          let parent = obj.parent;
          if (parent) { parent.remove(obj); parent.add(node); }
          this.nodeSetSelf(node, obj);
-         if (!this.mgr.is_rcore) node.updateMatrixWorld(true);
          return node;
       }
 
@@ -225,23 +202,12 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       /** Set the 16 values of `m`, column-major, as the matrix of `node`. */
       applyMatrix(node, m)
       {
-         if (this.mgr.is_rcore) {
-            node.setMatrixFromArray(m);
-         } else {
-            node.matrix.fromArray(m);
-            node.matrixAutoUpdate = false;
-            node.updateMatrixWorld(true);
-         }
+         node.setMatrixFromArray(m);
       }
 
       /** Make the object that draws `elem`, or null if it does not draw. */
       makeContent(elem)
       {
-         if (!elem.render_data) return null;
-         if (!this.creator[elem.render_data.rnr_func]) {
-            console.error("Function " + elem.render_data.rnr_func + " missing in creator");
-            return null;
-         }
          return this.makeGLRepresentation(elem) || null;
       }
 
@@ -292,6 +258,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          let cont = this.glctrl.getSceneContainer(this);
          while (cont.children.length > 0)
             cont.remove(cont.children[0]);
+         this.disposeAllDrawings();
          this.id2obj_map.clear();
          this.id2node_map.clear();
 
@@ -310,6 +277,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          let cont = this.glctrl.getSceneContainer(this);
          while (cont.children.length > 0)
             cont.remove(cont.children[0]);
+         this.disposeAllDrawings();
 
          this.mgr.UnRegisterSceneReceiver(this.id, this);
          this.first_time = true;
@@ -325,18 +293,9 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          if (node && node !== obj3d) this.nodeSetChildrenVisible(node, el.fRnrChildren);
       }
 
-      onSceneCreate(/* id */)
-      {
-         this.redrawScene();
-      }
-
       //==============================================================================
       // Scene changes processing
       //==============================================================================
-
-      beginChanges()
-      {
-      }
 
       endChanges()
       {
@@ -357,7 +316,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          if (el.childs)
             for (let c of el.childs) {
                let cn = this.id2node_map.get(c.fElementId);
-               if (cn && this.nodeParent(cn) !== node) {
+               if (cn && cn.parent !== node) {
                   if (cn.parent) cn.parent.remove(cn);
                   this.nodeAdd(node, cn);
                }
@@ -377,6 +336,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          try {
             let obj3d = this.getObj3D(el.fElementId);
             this.id2obj_map.delete(el.fElementId);
+            this.disposeDrawing(obj3d);
             if (obj3d && obj3d === node) {
                // The element is its own node: the new drawing takes its place.
                let m = keepMatrix ? Array.from(node.matrix.elements) : null;
@@ -420,6 +380,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          let obj3d = this.getObj3D(elem.fElementId);
          if (!obj3d) return;
          this.id2obj_map.delete(elem.fElementId);
+         this.disposeDrawing(obj3d);
          this.need_bbox_update = true;
          ++this.content_stamp;
 
@@ -475,14 +436,24 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
             let obj3d = this.getObj3D(elId);
             if (!obj3d) continue;
             this.id2obj_map.delete(elId);
-
-            if (!this.mgr.is_rcore) {
-               if (typeof obj3d.dispose !== 'function')
-                  console.log("EveScene.elementsRemoved no dispose function for " + this.mgr.GetElement(elId)._typename, ", rnr obj ", obj3d._typename, obj3d);
-               else
-                  obj3d.dispose();
-            }
+            this.disposeDrawing(obj3d);
          }
+      }
+
+      /** A kCBRenderEntries change: the entries named in `tags` have new
+        * arrays, see ElementMaker.merge(). The drawing's maker applies them,
+        * see ElementMaker.updateEntries(). When it cannot, the drawing is
+        * rebuilt from the render data, which holds the new arrays. */
+      updateRenderEntries(el, tags)
+      {
+         let obj3d = this.getObj3D(el.fElementId);
+         if (!obj3d || !el.render_data || !el.render_data.entries) return;
+
+         if (!obj3d.maker || !obj3d.maker.updateEntries(tags)) {
+            this.replaceElement(el, true);
+            return;
+         }
+         this.glctrl.viewer.request_render();
       }
 
       sceneElementChange(msg)
@@ -499,6 +470,12 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
             this.updateElementTrans(el, msg);
          }
 
+         // New contents of render data entries, same shapes: update in place.
+         if (msg.changed_entries && msg.changed_entries.length &&
+             !(msg.changeBit & this.mgr.EChangeBits.kCBObjProps)) {
+            this.updateRenderEntries(el, msg.changed_entries);
+         }
+
          // A full update without render data: drop the drawing, set the matrix.
          if (!el.render_data && (msg.changeBit & this.mgr.EChangeBits.kCBObjProps)) {
             this.dropContent(el);
@@ -509,16 +486,15 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
             }
          }
 
-         // A full update rebuilds the drawing. A core JSON change calls
-         // refresh(el) of a drawing that has one, else rebuilds it from the
-         // cached render data and keeps the node's matrix.
+         // A full update rebuilds the drawing. A core JSON change goes to the
+         // drawing's maker, see ElementMaker.refresh(); when the maker does
+         // not update the drawing in place, it is rebuilt from the cached
+         // render data and keeps the node's matrix.
          if (el.render_data) {
             let rebuild = !!(msg.changeBit & this.mgr.EChangeBits.kCBObjProps);
             if (!rebuild && (msg.changeBit & this.mgr.EChangeBits.kCBCoreJson)) {
                let obj3d = this.getObj3D(el.fElementId);
-               if (obj3d && typeof obj3d.refresh === 'function')
-                  obj3d.refresh(el);
-               else
+               if (!(obj3d && obj3d.maker && obj3d.maker.refresh()))
                   rebuild = true;
             }
             if (rebuild) {
@@ -575,10 +551,6 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       /** interactive handler */
       processElementHighlighted(eve_el, index, event)
       {
-         // RenderCore viewer is organizing selection on stack, the last selection will set the color
-         if (!this.mgr.is_rcore && this.mgr.MatchSelection(this.mgr.global_selection_id, eve_el, index))
-            return true;
-
          // Need check for duplicates before call server, else server will un-higlight highlighted element
          if (this.mgr.MatchSelection(this.mgr.global_highlight_id, eve_el, index))
             return true;
@@ -640,57 +612,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          });
       }
 
-      SelectElementStd(selection_obj, element_id, sec_idcs, extra)
-      {
-         let obj3d = this.getObj3D( element_id );
-         if (!obj3d) return;
-
-         let outline_map = this.glctrl.viewer.outline_map;
-         // console.log("EveScene.SelectElement ", selection_obj.fName, element_id, selection_obj.fElementId, outline_map);
-
-         outline_map[element_id] = outline_map[element_id] || [];
-
-         if (outline_map[element_id][selection_obj.fElementId] !== undefined) {
-            return;
-         }
-
-         const ST_Selection = 0; // Matching THREE.OutlinePassEve.selection_enum
-         const ST_Highlight = 1;
-         let stype  = selection_obj.fName.endsWith("Selection") ? ST_Selection : ST_Highlight;
-         let oe = this.mgr.GetElement(element_id);
-
-         let res = {
-            "sel_type" : stype,
-            "sec_sel"  : (oe.fSecondarySelect && sec_idcs.length > 0) ? true : false,
-            "geom"     : []
-         };
-
-         if (!res.sec_sel) outline_map[element_id] = [];
-
-         if (obj3d.get_ctrl) {
-            let ctrl = obj3d.get_ctrl(obj3d);
-            ctrl.DrawForSelection(sec_idcs, res, extra);
-         } else {
-            res.geom.push(obj3d);
-         }
-         outline_map[element_id][selection_obj.fElementId] = res;
-
-         if (stype == ST_Highlight && selection_obj.sel_list) {
-            this.glctrl.viewer.remoteToolTip(selection_obj.sel_list[0].tooltip);
-         }
-      }
-
-      UnselectElementStd(selection_obj, element_id)
-      {
-         let outline_map = this.glctrl.viewer.outline_map;
-         // console.log("EveScene.UnselectElement ", selection_obj.fName, element_id, selection_obj.fElementId, outline_map);
-
-         if (outline_map[element_id] !== undefined) {
-            delete outline_map[element_id][selection_obj.fElementId];
-         }
-      }
-
-      SelectElementRCore(selection_obj, element_id, sec_idcs, extra)
+      SelectElement(selection_obj, element_id, sec_idcs, extra)
       {
          let obj3d = this.getObj3D( element_id );
          if (!obj3d) return;
@@ -711,6 +633,11 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          if (obj3d.get_ctrl) {
             let ctrl = obj3d.get_ctrl(obj3d);
             ctrl.DrawForSelection(sec_idcs, res, extra);
+            // Convert the list to an Int32Array once, here. The viewer assigns
+            // the same array to outlineInstances on every frame, and RenderCore
+            // takes an Int32Array as it is.
+            if (res.instance_sec_idcs && !(res.instance_sec_idcs instanceof Int32Array))
+               res.instance_sec_idcs = Int32Array.from(res.instance_sec_idcs);
          } else {
             res.geom.push(obj3d);
          }
@@ -724,7 +651,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          }
       }
 
-      UnselectElementRCore(selection_obj, element_id)
+      UnselectElement(selection_obj, element_id)
       {
          let sid = selection_obj.fElementId;
          let smap = this.glctrl.viewer.selection_map;

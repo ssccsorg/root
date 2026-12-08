@@ -270,6 +270,7 @@ QCanvasWidget::~QCanvasWidget()
 {
 }
 
+
 ////////////////////////////////////////////////////////////////////////////////
 /// Create new canvas.
 
@@ -456,6 +457,14 @@ void QCanvasWidget::QuitRoot()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Set visibility of menu
+
+void QCanvasWidget::SetViewMenubar(bool on)
+{
+   fMenuBar->setVisible(on);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Set visibility of tool bar
 
 void QCanvasWidget::SetViewToolbar(bool on)
@@ -472,6 +481,39 @@ void QCanvasWidget::SetViewEventStatus(bool on)
    fStatusBar->setVisible(on);
    fViewEventStatus->setChecked(on);
 }
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return true if menubar is visisble
+
+bool QCanvasWidget::IsViewMenubar() const
+{
+   return fMenuBar->isVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return true if toolbar is visisble
+
+bool QCanvasWidget::IsViewToolbar() const
+{
+   return fToolBar->isVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return true if statusbar is visisble
+
+bool QCanvasWidget::IsViewEventStatus() const
+{
+   return fStatusBar->isVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return true if tooltips are enabled
+
+bool QCanvasWidget::IsViewToolTip() const
+{
+   return fPaintWidget->GetShowToolTip();
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Status event handler
@@ -533,6 +575,8 @@ void QCanvasWidget::ApplyCanvasStatusBits()
    if (!canv)
       return;
 
+   SetViewMenubar(canv->TestBit(TCanvas::kMenuBar));
+
    SetViewEventStatus(canv->TestBit(TCanvas::kShowEventStatus));
 
    // canv->TestBit(TCanvas::kShowEditor);
@@ -540,8 +584,4 @@ void QCanvasWidget::ApplyCanvasStatusBits()
    SetViewToolbar(canv->TestBit(TCanvas::kShowToolBar));
 
    SetViewToolTip(canv->TestBit(TCanvas::kShowToolTips));
-
-   fMenuBar->setVisible(canv->TestBit(TCanvas::kMenuBar));
-
-
 }

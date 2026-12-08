@@ -57,6 +57,11 @@ public:
       return getResult(key.arg());
    }
 
+   /// Like getResult(), but for the logarithm of the value. Classes can
+   /// implement codegenLogImpl() to compute it directly, e.g. to avoid that
+   /// products of many factors underflow.
+   std::string const &getLogResult(RooAbsArg const &arg);
+
    void addToGlobalScope(std::string const &str);
    void addVecObs(const char *key, int idx);
    int observableIndexOf(const RooAbsArg &arg) const;
@@ -115,17 +120,6 @@ public:
    std::string
    buildFunction(RooAbsArg const &arg, std::unordered_set<RooFit::Detail::DataKey> const &dependsOnData = {});
 
-   struct ScopeRAII {
-      std::string _fn;
-      CodegenContext &_ctx;
-      RooAbsArg const *_arg;
-
-   public:
-      ScopeRAII(RooAbsArg const *arg, CodegenContext &ctx);
-      ~ScopeRAII();
-   };
-   ScopeRAII OutputScopeRangeComment(RooAbsArg const *arg) { return {arg, *this}; }
-
 private:
    void pushScope();
    void popScope();
@@ -135,6 +129,7 @@ private:
    void endLoop(LoopScope const &scope);
 
    void addResult(TNamed const *key, std::string const &value);
+   std::string saveResult(RooAbsArg const *in, std::string const &value);
 
    template <class T, typename std::enable_if<std::is_floating_point<T>{}, bool>::type = true>
    std::string buildArg(T x)
@@ -183,14 +178,13 @@ private:
 
    /// @brief Map of node names to their result strings.
    std::unordered_map<const TNamed *, std::string> _nodeNames;
+   std::unordered_map<const TNamed *, std::string> _logNodeNames;
    /// @brief A map to keep track of the observable indices if they are non scalar.
    std::unordered_map<const TNamed *, int> _vecObsIndices;
    /// @brief Indicate whether a node depends on the dataset.
    std::unordered_set<RooFit::Detail::DataKey> _dependsOnData;
    /// @brief The code layered by lexical scopes used as a stack.
    std::vector<std::string> _code;
-   /// @brief The indentation level for pretty-printing.
-   unsigned _indent = 0;
    /// @brief Index to get unique names for temporary variables.
    mutable int _tmpVarIdx = 0;
    /// @brief A map to keep track of list names as assigned by addResult.

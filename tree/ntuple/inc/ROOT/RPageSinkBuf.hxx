@@ -45,10 +45,10 @@ class RPageSinkBuf : public RPageSink {
          RPage fPage;
          // Compression scratch buffer for fSealedPage.
          std::unique_ptr<unsigned char[]> fBuf;
-         RPageStorage::RSealedPage *fSealedPage = nullptr;
+         RSealedPage *fSealedPage = nullptr;
          bool IsSealed() const { return fSealedPage != nullptr; }
       };
-   public:
+
       RColumnBuf() = default;
       RColumnBuf(const RColumnBuf&) = delete;
       RColumnBuf& operator=(const RColumnBuf&) = delete;
@@ -58,19 +58,15 @@ class RPageSinkBuf : public RPageSink {
 
       /// Returns a reference to the newly buffered page. The reference remains
       /// valid until DropBufferedPages().
-      RPageZipItem &BufferPage(RPageStorage::ColumnHandle_t columnHandle)
+      RPageZipItem &BufferPage()
       {
-         if (!fCol) {
-            fCol = columnHandle;
-         }
          // Safety: Insertion at the end of a deque never invalidates references
          // to existing elements.
          return fBufferedPages.emplace_back();
       }
-      const RPageStorage::ColumnHandle_t &GetHandle() const { return fCol; }
       bool IsEmpty() const { return fBufferedPages.empty(); }
       bool HasSealedPagesOnly() const { return fBufferedPages.size() == fSealedPages.size(); }
-      const RPageStorage::SealedPageSequence_t &GetSealedPages() const { return fSealedPages; }
+      const SealedPageSequence_t &GetSealedPages() const { return fSealedPages; }
 
       void DropBufferedPages();
 
@@ -82,7 +78,6 @@ class RPageSinkBuf : public RPageSink {
       }
 
    private:
-      RPageStorage::ColumnHandle_t fCol;
       /// Using a deque guarantees that element iterators are never invalidated
       /// by appends to the end of the iterator by BufferPage.
       std::deque<RPageZipItem> fBufferedPages;
@@ -90,7 +85,7 @@ class RPageSinkBuf : public RPageSink {
       /// buffered pages have been sealed.
       /// Note that each RSealedPage refers to the same buffer as `fBufferedPages[i].fBuf` for some value of `i`, and
       /// thus owned by RPageZipItem
-      RPageStorage::SealedPageSequence_t fSealedPages;
+      SealedPageSequence_t fSealedPages;
    };
 
    /// I/O performance counters that get registered in fMetrics
@@ -113,10 +108,12 @@ class RPageSinkBuf : public RPageSink {
    /// Vector of buffered column pages. Indexed by column id.
    std::vector<RColumnBuf> fBufferedColumns;
    /// Columns committed as suppressed are stored and passed to the inner sink at cluster commit
-   std::vector<ColumnHandle_t> fSuppressedColumns;
+   std::vector<DescriptorId_t> fSuppressedColumns;
    ROOT::DescriptorId_t fNFields = 0;
    ROOT::DescriptorId_t fNColumns = 0;
+   RNTupleTaskScheduler *fTaskScheduler = nullptr; ///< For parallel page compression
 
+   void WaitForAllTasks();
    void ConnectFields(const std::vector<ROOT::RFieldBase *> &fields, ROOT::NTupleSize_t firstEntry);
    void FlushClusterImpl(const std::function<void(void)> &FlushClusterFn);
 
@@ -131,26 +128,26 @@ public:
    RPageSinkBuf &operator=(RPageSinkBuf &&) = delete;
    ~RPageSinkBuf() override;
 
-   ColumnHandle_t AddColumn(ROOT::DescriptorId_t fieldId, RColumn &column) final;
+   void SetTaskScheduler(RNTupleTaskScheduler *taskScheduler) final { fTaskScheduler = taskScheduler; }
+
+   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const RColumn &column) final;
 
    const ROOT::RNTupleDescriptor &GetDescriptor() const final;
-
-   ROOT::NTupleSize_t GetNEntries() const final { return fInnerSink->GetNEntries(); }
 
    void UpdateSchema(const RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry) final;
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &extraTypeInfo) final;
 
-   void CommitSuppressedColumn(ColumnHandle_t columnHandle) final;
-   void CommitPage(ColumnHandle_t columnHandle, const RPage &page) final;
+   void CommitSuppressedColumn(DescriptorId_t physicalColumnId) final;
+   void CommitPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem, const RPage &page) final;
    void CommitSealedPage(ROOT::DescriptorId_t physicalColumnId, const RSealedPage &sealedPage) final;
-   void CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup> ranges) final;
+   void CommitSealedPageV(std::span<RSealedPageGroup> ranges) final;
    std::uint64_t CommitCluster(ROOT::NTupleSize_t nNewEntries) final;
    RStagedCluster StageCluster(ROOT::NTupleSize_t nNewEntries) final;
    void CommitStagedClusters(std::span<RStagedCluster> clusters) final;
    void CommitClusterGroup() final;
    void CommitAttributeSet(std::string_view attrSetName, const RNTupleLink &attrAnchorInfo) final;
 
-   RPage ReservePage(ColumnHandle_t columnHandle, std::size_t nElements) final;
+   RPage ReservePage(RWriteColumn &column, std::size_t nElements) final;
 
    std::unique_ptr<RPageSink> CloneAsHidden(std::string_view name, const RNTupleWriteOptions &opts) const final;
 }; // RPageSinkBuf

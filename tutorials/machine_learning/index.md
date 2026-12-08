@@ -9,7 +9,6 @@
 - [Cross validation](\ref cross_val)
 - [New TMVA interfaces](\ref new_interface)
    - [RBDT](\ref rbdt)
-- [Deep learning in TMVA](\ref deep_learing)
 - [TMVA Keras tutorials](\ref keras)
 - [TMVA PyTorch tutorials](\ref pytorch)
 - [Inference with SOFIE](\ref inference)
@@ -28,6 +27,7 @@
 | TMVAMinimalClassification.C |  Minimal self-contained example for setting up TMVA with binary classification. |
 | TMVAMulticlass.C | Training and testing of the TMVA multiclass classification. |
 | TMVAClassification.C |  Training and testing of the TMVA classifiers. |
+| TMVA_Higgs_Classification.C, TMVA_Higgs_Classification.py |  Classification example of TMVA based on public Higgs UCI dataset. |
 | TMVAClassificationCategory.C | Training and testing of the TMVA classifiers in categorisation mode. |
 | TMVARegression.C | Training and testing of the TMVA classifiers. |
 | classification.C | |
@@ -78,15 +78,6 @@
 | tmva102_Testing.py | Test a trained BDT model using the fast tree inference engine offered by TMVA and external tools such as scikit-learn.  |
 | tmva103_Application.C | Apply BDTs in C++ using the fast tree inference engine offered by TMVA. |
 
-\anchor deep_learing
-## Deep learning in TMVA
-
-|          **Tutorial**          || **Description** |
-|---------------|-----------------|-----------------|
-| TMVA_CNN_Classification.C | TMVA_CNN_Classification.py |  TMVA Classification example using a Convolutional Neural Network. |
-| TMVA_Higgs_Classification.C | TMVA_Higgs_Classification.py |  Classification example of TMVA based on public Higgs UCI dataset. |
-| TMVA_RNN_Classification.C | TMVA_RNN_Classification.py |  TMVA Classification example using a Recurrent Neural Network. |
-
 \anchor keras
 ## TMVA Keras tutorials
 
@@ -116,13 +107,9 @@
 
 |          **Tutorial**          || **Description** |
 |---------------|-----------------|-----------------|
-| | TMVA_SOFIE_Inference.py | Using a trained model with PyTorch and make inference using SOFIE directly from Numpy. |
-| | TMVA_SOFIE_Models.py | Inference with SOFIE using a set of models trained with PyTorch. |
-| TMVA_SOFIE_ONNX.C | | Parsing of ONNX files into RModel object and further generating the .hxx header files for inference. |
-| | TMVA_SOFIE_PyTorch_HiggsModel.py | Train a model on the Higgs dataset with PyTorch, export it to ONNX and run the SOFIE parser on it to generate the C++ inference code used by the other Higgs SOFIE tutorials. |
+| | TMVA_SOFIE_PyTorch_HiggsModel.py | Train a model on the Higgs dataset with PyTorch, export it to ONNX and run the SOFIE parser on it to generate the C++ inference code used by the RDataFrame Higgs SOFIE tutorials. |
 | TMVA_SOFIE_RDataFrame.C | TMVA_SOFIE_RDataFrame.py | Inference with SOFIE and RDataFrame, of a model trained with PyTorch. |
 | TMVA_SOFIE_RDataFrame_JIT.C | | Using a trained model with PyTorch and make inference using SOFIE and RDataFrame. |
-| TMVA_SOFIE_RSofieReader.C | | Using a trained model with PyTorch and make inference using SOFIE with the RSofieReader class. |
 
 \anchor data_loading
 ## Data loading for training

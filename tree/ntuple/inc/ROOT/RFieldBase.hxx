@@ -20,6 +20,7 @@
 #include <ROOT/RFieldUtils.hxx>
 #include <ROOT/RNTupleRange.hxx>
 #include <ROOT/RNTupleTypes.hxx>
+#include <ROOT/RNTupleUtils.hxx>
 
 #include <atomic>
 #include <cassert>
@@ -51,8 +52,8 @@ namespace Internal {
 
 class RPageSink;
 class RPageSource;
-struct RFieldCallbackInjector;
 struct RFieldRepresentationModifier;
+struct RNTupleAttrEntry;
 
 // TODO(jblomer): find a better way to not have these methods in the RFieldBase public API
 void CallFlushColumnsOnField(RFieldBase &);
@@ -63,8 +64,30 @@ ROOT::RResult<std::unique_ptr<ROOT::RFieldBase>>
 CallFieldBaseCreate(const std::string &fieldName, const std::string &typeName, const ROOT::RCreateFieldOptions &options,
                     const ROOT::RNTupleDescriptor *desc, ROOT::DescriptorId_t fieldId);
 void CallSetArtificialOnField(RFieldBase &);
+std::shared_ptr<RStringPool> CallSetSharedStringPoolOnField(const std::shared_ptr<Internal::RStringPool> &);
+std::shared_ptr<RStringPool> GetStringPoolOfField(const ROOT::RFieldBase &);
 
-struct RNTupleAttrEntry;
+/// Set a common string pool for all field (hierarchies) created in a block
+class RFieldSharedStringPoolRaii {
+private:
+   std::shared_ptr<RStringPool> fOldPool;
+
+public:
+   RFieldSharedStringPoolRaii()
+   {
+      fOldPool = CallSetSharedStringPoolOnField(std::make_shared<Internal::RStringPool>());
+   }
+   explicit RFieldSharedStringPoolRaii(const std::shared_ptr<Internal::RStringPool> &pool)
+   {
+      fOldPool = CallSetSharedStringPoolOnField(pool);
+   }
+   RFieldSharedStringPoolRaii(const RFieldSharedStringPoolRaii &other) = delete;
+   RFieldSharedStringPoolRaii(RFieldSharedStringPoolRaii &&other) = delete;
+   RFieldSharedStringPoolRaii &operator=(const RFieldSharedStringPoolRaii &other) = delete;
+   RFieldSharedStringPoolRaii &operator=(RFieldSharedStringPoolRaii &&other) = delete;
+   ~RFieldSharedStringPoolRaii() { CallSetSharedStringPoolOnField(fOldPool); }
+};
+
 } // namespace Internal
 
 // clang-format off
@@ -85,8 +108,7 @@ This is and can only be partially enforced through C++.
 class RFieldBase {
    friend class RFieldZero;                                    // to reset fParent pointer in ReleaseSubfields()
    friend class ROOT::Detail::RRawPtrWriteEntry;               // to call Append()
-   friend class ROOT::RNTupleAttrSetReader;      // for field->Read() in LoadEntry()
-   friend struct ROOT::Internal::RFieldCallbackInjector;       // used for unit tests
+   friend class ROOT::RNTupleAttrSetReader;                    // for field->Read() in LoadEntry()
    friend struct ROOT::Internal::RFieldRepresentationModifier; // used for unit tests
    friend void Internal::CallFlushColumnsOnField(RFieldBase &);
    friend void Internal::CallCommitClusterOnField(RFieldBase &);
@@ -97,8 +119,9 @@ class RFieldBase {
                                  const ROOT::RCreateFieldOptions &options, const ROOT::RNTupleDescriptor *desc,
                                  ROOT::DescriptorId_t fieldId);
    friend void Internal::CallSetArtificialOnField(RFieldBase &);
-
-   using ReadCallback_t = std::function<void(void *)>;
+   friend std::shared_ptr<Internal::RStringPool>
+   Internal::CallSetSharedStringPoolOnField(const std::shared_ptr<Internal::RStringPool> &);
+   friend std::shared_ptr<Internal::RStringPool> ROOT::Internal::GetStringPoolOfField(const ROOT::RFieldBase &);
 
 protected:
    /// A functor to release the memory acquired by CreateValue() (memory and constructor).
@@ -227,16 +250,25 @@ public:
    class RBulkValues;
 
 private:
+   /// Set by the SharedStringPoolRaii object to a pre-existing string pool used during all field constructions.
+   /// A string pool must not be shared among threads.
+   static thread_local std::shared_ptr<Internal::RStringPool> fgSharedStringPool;
+   /// The string storage for name, type (alias), and description. The string pool is always shared with the subfields.
+   std::shared_ptr<Internal::RStringPool> fStringPool;
    /// The field name relative to its parent field
-   std::string fName;
+   const std::string *fFieldName = nullptr;
    /// The C++ type captured by this field
-   std::string fType;
+   const std::string *fTypeName = nullptr;
+   /// A typedef or using name that was used when creating the field
+   const std::string *fTypeAlias = nullptr;
+   /// Free text set by the user
+   const std::string *fDescription = nullptr;
    /// The role of this field in the data model structure
    ROOT::ENTupleStructure fStructure;
    /// For fixed sized arrays, the array length
    std::size_t fNRepetitions;
    /// A field qualifies as simple if it is mappable (which implies it has a single principal column),
-   /// and it is not an artificial field and has no post-read callback
+   /// and it is not an artificial field
    bool fIsSimple;
    /// A field that is not backed on disk but computed, e.g. a default-constructed missing field or
    /// a field whose data is created by I/O customization rules. Subfields of artificial fields are
@@ -246,16 +278,11 @@ private:
    /// corresponding RNTuple descriptor. This on-disk ID is set in RPageSink::Create() for writing and by
    /// RFieldDescriptor::CreateField() when recreating a field / model from the stored descriptor.
    ROOT::DescriptorId_t fOnDiskId = ROOT::kInvalidDescriptorId;
-   /// Free text set by the user
-   std::string fDescription;
    /// Changed by ConnectTo[Sink,Source], reset by Clone()
    EState fState = EState::kUnconnected;
 
-   void InvokeReadCallbacks(void *target)
-   {
-      for (const auto &func : fReadCallbacks)
-         func(target);
-   }
+   /// Used by the SharedStringPoolRaii
+   static std::shared_ptr<Internal::RStringPool> SetSharedStringPool(const std::shared_ptr<Internal::RStringPool> &);
 
    /// Translate an entry index to a column element index of the principal column. This function
    /// takes into account the role and number of repetitions on each level of the field hierarchy as follows:
@@ -290,6 +317,8 @@ private:
          field->SetArtificial();
       }
    }
+
+   void SetStringPool(const std::shared_ptr<Internal::RStringPool> &pool);
 
 protected:
    struct RBulkSpec;
@@ -327,10 +356,6 @@ protected:
    std::vector<std::unique_ptr<ROOT::Internal::RColumn>> fAvailableColumns;
    /// Properties of the type that allow for optimizations of collections of that type
    std::uint32_t fTraits = 0;
-   /// A typedef or using name that was used when creating the field
-   std::string fTypeAlias;
-   /// List of functions to be called after reading a value
-   std::vector<ReadCallback_t> fReadCallbacks;
    /// C++ type version cached from the descriptor after a call to ConnectPageSource()
    std::uint32_t fOnDiskTypeVersion = kInvalidTypeVersion;
    /// TClass checksum cached from the descriptor after a call to ConnectPageSource(). Only set
@@ -347,25 +372,37 @@ protected:
    /// Helpers for generating columns. We use the fact that most fields have the same C++/memory types
    /// for all their column representations.
    /// Where possible, we call the helpers not from the header to reduce compilation time.
-   template <std::uint32_t ColumnIndexT, typename HeadT, typename... TailTs>
+   template <Internal::RColumn::EColumnType ColumnTypeT, std::uint32_t ColumnIndexT, typename HeadT, typename... TailTs>
    void GenerateColumnsImpl(const ColumnRepresentation_t &representation, std::uint16_t representationIndex)
    {
       assert(ColumnIndexT < representation.size());
-      auto &column = fAvailableColumns.emplace_back(
-         ROOT::Internal::RColumn::Create<HeadT>(representation[ColumnIndexT], ColumnIndexT, representationIndex));
+      Internal::RColumn *column = nullptr;
+      static_assert(ColumnTypeT == Internal::RColumn::EColumnType::kRead ||
+                    ColumnTypeT == Internal::RColumn::EColumnType::kWrite);
+      if constexpr (ColumnTypeT == Internal::RColumn::EColumnType::kRead) {
+         column = fAvailableColumns
+                     .emplace_back(Internal::RReadColumn::Create<HeadT>(representation[ColumnIndexT], ColumnIndexT,
+                                                                        representationIndex))
+                     .get();
+      } else {
+         column = fAvailableColumns
+                     .emplace_back(Internal::RWriteColumn::Create<HeadT>(representation[ColumnIndexT], ColumnIndexT,
+                                                                         representationIndex))
+                     .get();
+      }
 
       // Initially, the first two columns become the active column representation
       if (representationIndex == 0 && !fPrincipalColumn) {
-         fPrincipalColumn = column.get();
+         fPrincipalColumn = column;
       } else if (representationIndex == 0 && !fAuxiliaryColumn) {
-         fAuxiliaryColumn = column.get();
+         fAuxiliaryColumn = column;
       } else {
          // We currently have no fields with more than 2 columns in its column representation
          R__ASSERT(representationIndex > 0);
       }
 
       if constexpr (sizeof...(TailTs))
-         GenerateColumnsImpl<ColumnIndexT + 1, TailTs...>(representation, representationIndex);
+         GenerateColumnsImpl<ColumnTypeT, ColumnIndexT + 1, TailTs...>(representation, representationIndex);
    }
 
    /// For writing, use the currently set column representative
@@ -374,12 +411,14 @@ protected:
    {
       if (fColumnRepresentatives.empty()) {
          fAvailableColumns.reserve(sizeof...(ColumnCppTs));
-         GenerateColumnsImpl<0, ColumnCppTs...>(GetColumnRepresentations().GetSerializationDefault(), 0);
+         GenerateColumnsImpl<Internal::RColumn::EColumnType::kWrite, 0, ColumnCppTs...>(
+            GetColumnRepresentations().GetSerializationDefault(), 0);
       } else {
          const auto N = fColumnRepresentatives.size();
          fAvailableColumns.reserve(N * sizeof...(ColumnCppTs));
          for (unsigned i = 0; i < N; ++i) {
-            GenerateColumnsImpl<0, ColumnCppTs...>(fColumnRepresentatives[i].get(), i);
+            GenerateColumnsImpl<Internal::RColumn::EColumnType::kWrite, 0, ColumnCppTs...>(
+               fColumnRepresentatives[i].get(), i);
          }
       }
    }
@@ -393,12 +432,13 @@ protected:
          const auto &onDiskTypes = EnsureCompatibleColumnTypes(desc, representationIndex);
          if (onDiskTypes.empty())
             break;
-         GenerateColumnsImpl<0, ColumnCppTs...>(onDiskTypes, representationIndex);
+         GenerateColumnsImpl<Internal::RColumn::EColumnType::kRead, 0, ColumnCppTs...>(onDiskTypes,
+                                                                                       representationIndex);
          fColumnRepresentatives.emplace_back(onDiskTypes);
          if (representationIndex > 0) {
             for (std::size_t i = 0; i < sizeof...(ColumnCppTs); ++i) {
-               fAvailableColumns[i]->MergeTeams(
-                  *fAvailableColumns[representationIndex * sizeof...(ColumnCppTs) + i].get());
+               fAvailableColumns[i]->ForReading()->MergeTeams(
+                  *(fAvailableColumns[representationIndex * sizeof...(ColumnCppTs) + i]->ForReading()));
             }
          }
          representationIndex++;
@@ -453,38 +493,26 @@ protected:
 
    /// Populate a single value with data from the field. The memory location pointed to by to needs to be of the
    /// fitting type. The fast path is conditioned by the field qualifying as simple, i.e. maps as-is
-   /// to a single column and has no read callback.
+   /// to a single column and is not artifical.
    void Read(ROOT::NTupleSize_t globalIndex, void *to)
    {
-      if (fIsSimple)
-         return (void)fPrincipalColumn->Read(globalIndex, to);
-
-      if (!fIsArtificial) {
-         if (fTraits & kTraitMappable)
-            fPrincipalColumn->Read(globalIndex, to);
-         else
-            ReadGlobalImpl(globalIndex, to);
+      if (fIsSimple) {
+         fPrincipalColumn->ForReading()->Read(globalIndex, to);
+      } else if (!fIsArtificial) {
+         ReadGlobalImpl(globalIndex, to);
       }
-      if (R__unlikely(!fReadCallbacks.empty()))
-         InvokeReadCallbacks(to);
    }
 
    /// Populate a single value with data from the field. The memory location pointed to by to needs to be of the
    /// fitting type. The fast path is conditioned by the field qualifying as simple, i.e. maps as-is
-   /// to a single column and has no read callback.
+   /// to a single column and is not artificial.
    void Read(RNTupleLocalIndex localIndex, void *to)
    {
-      if (fIsSimple)
-         return (void)fPrincipalColumn->Read(localIndex, to);
-
-      if (!fIsArtificial) {
-         if (fTraits & kTraitMappable)
-            fPrincipalColumn->Read(localIndex, to);
-         else
-            ReadInClusterImpl(localIndex, to);
+      if (fIsSimple) {
+         fPrincipalColumn->ForReading()->Read(localIndex, to);
+      } else if (!fIsArtificial) {
+         ReadInClusterImpl(localIndex, to);
       }
-      if (R__unlikely(!fReadCallbacks.empty()))
-         InvokeReadCallbacks(to);
    }
 
    /// General implementation of bulk read. Loop over the required range and read values that are required
@@ -506,12 +534,6 @@ protected:
    /// Fields may need direct access to the principal column of their subfields, e.g. in RRVecField::ReadBulk()
    static ROOT::Internal::RColumn *GetPrincipalColumnOf(const RFieldBase &other) { return other.fPrincipalColumn; }
 
-   /// Set a user-defined function to be called after reading a value, giving a chance to inspect and/or modify the
-   /// value object.
-   /// Returns an index that can be used to remove the callback.
-   size_t AddReadCallback(const ReadCallback_t &func);
-   void RemoveReadCallback(size_t idx);
-
    // Perform housekeeping tasks for global to cluster-local index translation
    virtual void CommitClusterImpl() {}
    // The field can indicate that it needs to register extra type information in the on-disk schema.
@@ -522,6 +544,9 @@ protected:
    // type information. This has to happen at the end of writing because the type information may change depending
    // on the data that's written, e.g. for polymorphic types in the streamer field.
    virtual ROOT::RExtraTypeInfoDescriptor GetExtraTypeInfo() const { return ROOT::RExtraTypeInfoDescriptor(); }
+
+   /// Can only be set on unconnected fields
+   void SetTypeAlias(std::string_view typeAlias);
 
    /// Add a new subfield to the list of nested fields. Throws an exception if childName is non-empty and the passed
    /// field has a different name.
@@ -586,8 +611,7 @@ public:
    };
 
    /// The constructor creates the underlying column objects and connects them to either a sink or a source.
-   /// If `isSimple` is `true`, the trait `kTraitMappable` is automatically set on construction. However, the
-   /// field might be demoted to non-simple if a post-read callback is set.
+   /// If `isSimple` is `true`, the trait `kTraitMappable` is automatically set on construction.
    RFieldBase(std::string_view name, std::string_view type, ROOT::ENTupleStructure structure, bool isSimple,
               std::size_t nRepetitions = 0);
    RFieldBase(const RFieldBase &) = delete;
@@ -642,13 +666,17 @@ public:
    /// What alignof(T) for this type returns
    virtual size_t GetAlignment() const = 0;
    std::uint32_t GetTraits() const { return fTraits; }
-   bool HasReadCallbacks() const { return !fReadCallbacks.empty(); }
+   virtual bool R__DEPRECATED(6, 46, "This queries internal state that should not be required in user code")
+      HasReadCallbacks() const
+   {
+      return false;
+   }
 
-   const std::string &GetFieldName() const { return fName; }
+   const std::string &GetFieldName() const { return *fFieldName; }
    /// Returns the field name and parent field names separated by dots (`grandparent.parent.child`)
    std::string GetQualifiedFieldName() const;
-   const std::string &GetTypeName() const { return fType; }
-   const std::string &GetTypeAlias() const { return fTypeAlias; }
+   const std::string &GetTypeName() const { return *fTypeName; }
+   const std::string &GetTypeAlias() const { return *fTypeAlias; }
    ROOT::ENTupleStructure GetStructure() const { return fStructure; }
    std::size_t GetNRepetitions() const { return fNRepetitions; }
    const RFieldBase *GetParent() const { return fParent; }
@@ -657,7 +685,7 @@ public:
    bool IsSimple() const { return fIsSimple; }
    bool IsArtificial() const { return fIsArtificial; }
    /// Get the field's description
-   const std::string &GetDescription() const { return fDescription; }
+   const std::string &GetDescription() const { return *fDescription; }
    void SetDescription(std::string_view description);
    EState GetState() const { return fState; }
 

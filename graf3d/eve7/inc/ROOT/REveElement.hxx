@@ -15,6 +15,7 @@
 #include <ROOT/REveTypes.hxx>
 #include <ROOT/REveVector.hxx>
 #include <ROOT/REveProjectionBases.hxx>
+#include <ROOT/REveJson.hxx>
 #include "TString.h"
 
 #include <algorithm>
@@ -23,8 +24,6 @@
 #include <ostream>
 #include <set>
 #include <string>
-
-#include <nlohmann/json.hpp>
 
 class TGeoMatrix;
 
@@ -98,7 +97,7 @@ protected:
 
    void            *fUserData{nullptr};     ///<! Externally assigned and controlled user data.
 
-   std::unique_ptr<REveRenderData> fRenderData;///<! Vertex / normal / triangle index information for rendering.
+   std::unique_ptr<REveRenderData> fRenderData; ///<! Render data entries for the client's maker, see REveRenderData.
 
 public:
    enum EBBoxState : UChar_t {
@@ -293,9 +292,10 @@ public:
    Int_t        ComposeSceneTrans(REveTrans &t) const;
 
    // clang-format off
-   virtual Int_t WriteCoreJson(nlohmann::json &cj, Int_t rnr_offset);
-   virtual void  WriteTransJson(nlohmann::json &cj);
+   virtual Int_t WriteCoreJson(REveJson &cj, Int_t rnr_offset);
+   virtual void  WriteTransJson(REveJson &cj);
    virtual void  BuildRenderData();
+   virtual void  BuildRenderEntries(const std::set<std::string> &tags);
    // clang-format on
 
    virtual void ComputeBBox();
@@ -366,12 +366,16 @@ public:
    void   CSCApplyMainTransparencyToMatchingChildren() { fCSCBits |= kCSCBApplyMainTransparencyToMatchingChildren; }
 
    virtual bool RequiresExtraSelectionData() const { return false; }
-   virtual void FillExtraSelectionData(nlohmann::json&, const std::set<int>&) const {}
+   virtual void FillExtraSelectionData(REveJson &, const std::set<int> &) const {}
 
    // Change-stamping and change bits
    //---------------------------------
    // A change that invalidates geometry must stamp kCBObjProps, which also
    // invalidates the bounding box. kCBCoreJson and kCBTrans send no render data.
+   // kCBRenderEntries sends the bytes of the render data entries named with
+   // StampRenderEntries(), whose shapes did not change; kCBObjProps wins over it.
+   // kCBRenderEntries sends no bounding box, so the new contents of the entries
+   // must not move the geometry.
 
    // clang-format off
    enum EChangeBits
@@ -381,7 +385,8 @@ public:
       kCBObjProps       =  BIT(2), // Full rebuild: render data and the full state, transformation included.
       kCBFullRebuild    =  kCBObjProps,
       kCBVisibility     =  BIT(3), // Rendering of self/children changed.
-      kCBElementAdded   =  BIT(4)  // Element was added to a new parent.
+      kCBElementAdded   =  BIT(4), // Element was added to a new parent.
+      kCBRenderEntries  =  BIT(5)  // New contents of the stamped render data entries; same shapes, no rebuild.
       // kCBElementRemoved = BIT() // Element was removed from a parent.
 
       // Deletions are handled in a special way in REveManager::PreDeleteElement().
@@ -390,6 +395,7 @@ public:
 
 protected:
    UChar_t      fChangeBits{0};  ///<!
+   std::set<std::string> fChangedEntryTags; ///<! Render data entries stamped with kCBRenderEntries.
    Char_t       fDestructing{kNone}; ///<!
 
    static thread_local REveElement *stlMirAlpha;
@@ -412,8 +418,15 @@ public:
    void StampVisibility()     { AddStamp(kCBVisibility); }
    void StampElementAdded()   { AddStamp(kCBElementAdded); }
    // void StampElementRemoved() { AddStamp(kCBElementRemoved); }
+   void StampRenderEntries(const std::set<std::string> &tags);
+   void StampRenderEntry(const std::string &tag) { StampRenderEntries({tag}); }
    virtual void AddStamp(UChar_t bits);
-   virtual void ClearStamps() { fChangeBits = 0; }
+   virtual void ClearStamps()
+   {
+      fChangeBits = 0;
+      fChangedEntryTags.clear();
+   }
+   const std::set<std::string> &GetChangedEntryTags() const { return fChangedEntryTags; }
    // Default stamp for object properties -- the most common case.
    void Stamp() { StampObjProps(); }
 

@@ -853,6 +853,30 @@ def make_ConvTransposeBias2dBatched():
     return _model(graph, opset=17, ir_version=8)
 
 
+def make_ConvTransposeGroup2d():
+    """Ops: ConvTranspose with group=2 (regression test for per-group channel counts)"""
+    nodes = [
+        helper.make_node('ConvTranspose', ['X', 'W', 'B'], ['Y'], group=2),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ConvTransposeGroup2d',
+        inputs=[
+            _vi('X', FLOAT, [2, 4, 3, 3]),
+            _vi('W', FLOAT, [4, 3, 2, 2]),
+            _vi('B', FLOAT, [6]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [2, 6, 4, 4]),
+        ],
+        initializer=[
+            _random_tensor('W', [4, 3, 2, 2], 101),
+            _tensor('B', FLOAT, [6], [0.5, -0.5, 1.0, -1.0, 2.0, -2.0]),
+        ],
+    )
+    return _model(graph, opset=17, ir_version=8)
+
+
 def make_ConvWithAsymmetricPadding():
     """Ops: Conv"""
     nodes = [
@@ -2526,6 +2550,32 @@ def make_LayerNormalization4d():
     return _model(graph, opset=17, ir_version=8)
 
 
+def make_LayerNormalizationAxis0():
+    """Ops: LayerNormalization with axis=0 and axis=-rank, with Mean and InvStdDev outputs"""
+    nodes = [
+        helper.make_node('LayerNormalization', ['X', 'Scale', 'B'], ['Y0', 'Mean', 'InvStdDev'], axis=0),
+        helper.make_node('LayerNormalization', ['Y0', 'Scale2'], ['Y'], axis=-2),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'LayerNormalizationAxis0',
+        inputs=[
+            _vi('X', FLOAT, [2, 3]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [2, 3]),
+            _vi('Mean', FLOAT, [1, 1]),
+            _vi('InvStdDev', FLOAT, [1, 1]),
+        ],
+        initializer=[
+            _tensor('Scale', FLOAT, [2, 3], [0.5, -0.25, 1.0, 2.0, 0.75, -1.5]),
+            _tensor('B', FLOAT, [2, 3], [0.125, -0.5, 0.25, 0.0, 1.0, -0.75]),
+            _tensor('Scale2', FLOAT, [3], [1.5, -0.5, 0.25]),
+        ],
+    )
+    return _model(graph, opset=17, ir_version=8)
+
+
 def make_Less():
     """Ops: Less"""
     nodes = [
@@ -2591,6 +2641,30 @@ def make_LinearWithLeakyRelu():
         ],
     )
     return _model(graph, opset=9, ir_version=4, producer_name='pytorch', producer_version='1.11.0')
+
+
+def make_ThresholdedRelu():
+    """Ops: ThresholdedRelu"""
+    nodes = [
+        helper.make_node(
+            "ThresholdedRelu",
+            ["input"],
+            ["1"],
+            name="ThresholdedRelu_0",
+            alpha=1.0,
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "torch-jit-export",
+        inputs=[
+            _vi("input", FLOAT, [8]),
+        ],
+        outputs=[
+            _vi("1", FLOAT, [8]),
+        ],
+    )
+    return _model(graph, opset=10, ir_version=6, producer_name="pytorch", producer_version="1.11.0")
 
 
 def make_LinearWithSelu():
@@ -4771,6 +4845,55 @@ def make_Range_ConstantFolding():
     return _model(graph, opset=19, ir_version=9)
 
 
+def _runtime_size_model(name, nodes, inputs, output):
+    graph = helper.make_graph(nodes, name, inputs=inputs, outputs=[output])
+    return _model(graph, opset=19, ir_version=9)
+
+
+def make_ReshapeRuntimeShape():
+    """Ops: Reshape. The output shape is a graph input, known only at run time."""
+    return _runtime_size_model(
+        'ReshapeRuntimeShape',
+        [helper.make_node('Reshape', ['X', 'S'], ['Y'])],
+        [_vi('X', FLOAT, [2, 3]), _vi('S', INT64, [2])],
+        _vi('Y', FLOAT, ['a', 'b']),
+    )
+
+
+def make_ExpandRuntimeShape():
+    """Ops: Expand. The target shape is a graph input, known only at run time."""
+    return _runtime_size_model(
+        'ExpandRuntimeShape',
+        [helper.make_node('Expand', ['X', 'S'], ['Y'])],
+        [_vi('X', FLOAT, [1, 3]), _vi('S', INT64, [2])],
+        _vi('Y', FLOAT, ['a', 'b']),
+    )
+
+
+def make_ConstantOfShapeRuntimeShape():
+    """Ops: ConstantOfShape. The shape is a graph input, known only at run time."""
+    return _runtime_size_model(
+        'ConstantOfShapeRuntimeShape',
+        [helper.make_node('ConstantOfShape', ['S'], ['Y'])],
+        [_vi('S', INT64, [2])],
+        _vi('Y', FLOAT, ['a', 'b']),
+    )
+
+
+def make_RangeIntermediate():
+    """Ops: Range, Neg. The Range output is an intermediate tensor whose size is known only at run time."""
+    return _runtime_size_model(
+        'RangeIntermediate',
+        [
+            helper.make_node('Range', ['start', 'limit', 'delta'], ['R']),
+            helper.make_node('Neg', ['R'], ['N']),
+            helper.make_node('Neg', ['N'], ['Y']),
+        ],
+        [_vi('start', FLOAT, [1]), _vi('limit', FLOAT, [1]), _vi('delta', FLOAT, [1])],
+        _vi('Y', FLOAT, ['n']),
+    )
+
+
 def _range_symbolic(name, start, delta):
     """Range whose limit is a symbolic dimension read via Shape and Gather."""
     nodes = [
@@ -5332,6 +5455,54 @@ def make_Slice_Neg():
     return _model(graph, opset=19, ir_version=9, producer_name='Slice_Neg')
 
 
+def make_Slice_Indivisible_Step():
+    """Ops: Slice (step does not divide the sliced range)"""
+    nodes = [
+        helper.make_node('Slice', ['x', 'starts', 'ends', 'axes', 'steps'], ['y']),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'Slice',
+        inputs=[
+            _vi('x', FLOAT, [4, 5]),
+        ],
+        outputs=[
+            _vi('y', FLOAT, [4, 3]),
+        ],
+        initializer=[
+            _tensor('starts', INT64, [1], [0]),
+            _tensor('ends', INT64, [1], [5]),
+            _tensor('axes', INT64, [1], [1]),
+            _tensor('steps', INT64, [1], [2]),
+        ],
+    )
+    return _model(graph, opset=19, ir_version=9, producer_name='Slice_Indivisible_Step')
+
+
+def make_Slice_DynDim():
+    """Ops: Slice on a parametric dimension with constant start/end that can
+    exceed the run-time size of that dimension"""
+    nodes = [
+        helper.make_node('Slice', ['x', 'starts', 'ends', 'axes'], ['y']),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'Slice',
+        inputs=[
+            _vi('x', FLOAT, ['N', 4]),
+        ],
+        outputs=[
+            _vi('y', FLOAT, ['M', 4]),
+        ],
+        initializer=[
+            _tensor('starts', INT64, [1], [1]),
+            _tensor('ends', INT64, [1], [10]),
+            _tensor('axes', INT64, [1], [0]),
+        ],
+    )
+    return _model(graph, opset=19, ir_version=9, producer_name='Slice_DynDim')
+
+
 def make_Softmax1d():
     """Ops: Softmax"""
     nodes = [
@@ -5596,6 +5767,24 @@ def make_Swish():
     return _model(graph, opset=24, ir_version=13)
 
 
+def make_SwishWithAlpha():
+    """Ops: Swish with non-default alpha."""
+    nodes = [
+        helper.make_node("Swish", ["input"], ["output"], alpha=1.5),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "SwishWithAlpha",
+        inputs=[
+            _vi("input", FLOAT, [6]),
+        ],
+        outputs=[
+            _vi("output", FLOAT, [6]),
+        ],
+    )
+    return _model(graph, opset=24, ir_version=13)
+
+
 def make_Tanh():
     """Ops: Tanh"""
     nodes = [
@@ -5667,6 +5856,36 @@ def make_TopK():
         ],
     )
     return _model(graph, opset=17, ir_version=8, producer_name='pytorch', producer_version='2.3.0')
+
+
+def make_If():
+    """Ops: If. Two outputs per branch, so the operator must expose one output
+    tensor name per output of the If node."""
+    def branch(name, v0, v1):
+        return helper.make_graph(
+            [
+                helper.make_node('Constant', [], [name + '_a'], value=_tensor(name + '_a', FLOAT, [2], v0)),
+                helper.make_node('Constant', [], [name + '_b'], value=_tensor(name + '_b', FLOAT, [2], v1)),
+            ],
+            name,
+            inputs=[],
+            outputs=[_vi(name + '_a', FLOAT, [2]), _vi(name + '_b', FLOAT, [2])],
+        )
+
+    nodes = [
+        helper.make_node(
+            'If', ['cond'], ['out_a', 'out_b'],
+            then_branch=branch('then', [1.0, 2.0], [3.0, 4.0]),
+            else_branch=branch('else', [5.0, 6.0], [7.0, 8.0]),
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'IfGraph',
+        inputs=[_vi('cond', BOOL, [1])],
+        outputs=[_vi('out_a', FLOAT, [2]), _vi('out_b', FLOAT, [2])],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
 
 
 def make_Where():
@@ -6305,6 +6524,7 @@ MODELS = {
     "ConvTranspose2dOutputShape": make_ConvTranspose2dOutputShape,
     "ConvTransposeBias2d": make_ConvTransposeBias2d,
     "ConvTransposeBias2dBatched": make_ConvTransposeBias2dBatched,
+    "ConvTransposeGroup2d": make_ConvTransposeGroup2d,
     "ConvWithAsymmetricPadding": make_ConvWithAsymmetricPadding,
     "ConvSameUpperEvenKernel": make_ConvSameUpperEvenKernel,
     "ConvSameLowerEvenKernel": make_ConvSameLowerEvenKernel,
@@ -6385,9 +6605,11 @@ MODELS = {
     "IdentityAlias": make_IdentityAlias,
     "LayerNormalization2d": make_LayerNormalization2d,
     "LayerNormalization4d": make_LayerNormalization4d,
+    "LayerNormalizationAxis0": make_LayerNormalizationAxis0,
     "Less": make_Less,
     "LessOrEqual": make_LessOrEqual,
     "LinearWithLeakyRelu": make_LinearWithLeakyRelu,
+    "ThresholdedRelu": make_ThresholdedRelu,
     "LinearWithSelu": make_LinearWithSelu,
     "LinearWithSigmoid": make_LinearWithSigmoid,
     "Linear_16": make_Linear_16,
@@ -6437,6 +6659,10 @@ MODELS = {
     "RangeCleanName": make_RangeCleanName,
     "RangeFloat": make_RangeFloat,
     "RangeInt": make_RangeInt,
+    "ReshapeRuntimeShape": make_ReshapeRuntimeShape,
+    "ExpandRuntimeShape": make_ExpandRuntimeShape,
+    "ConstantOfShapeRuntimeShape": make_ConstantOfShapeRuntimeShape,
+    "RangeIntermediate": make_RangeIntermediate,
     "RangeWithDynShapeDelta": make_RangeWithDynShapeDelta,
     "RangeWithDynShapeStart": make_RangeWithDynShapeStart,
     "RangeWithDynShapeStartDelta": make_RangeWithDynShapeStartDelta,
@@ -6463,6 +6689,8 @@ MODELS = {
     "Slice_Default_Axis": make_Slice_Default_Axis,
     "Slice_Default_Steps": make_Slice_Default_Steps,
     "Slice_Neg": make_Slice_Neg,
+    "Slice_Indivisible_Step": make_Slice_Indivisible_Step,
+    "Slice_DynDim": make_Slice_DynDim,
     "SliceIdentityAlias": make_SliceIdentityAlias,
     "Softmax1d": make_Softmax1d,
     "Softmax2d": make_Softmax2d,
@@ -6478,12 +6706,14 @@ MODELS = {
     "Sub": make_Sub,
     "SumMultidirectionalBroadcast": make_SumMultidirectionalBroadcast,
     "Swish": make_Swish,
+    "SwishWithAlpha": make_SwishWithAlpha,
     "Tanh": make_Tanh,
     "TanhDynShape": make_TanhDynShape,
     "Tile5D": make_Tile5D,
     "TopK": make_TopK,
     "TopKLargestUnsorted": make_TopKLargestUnsorted,
     "TopKWithDynShapeK": make_TopKWithDynShapeK,
+    "If": make_If,
     "Where": make_Where,
     "WhereMultidirectionalBroadcast": make_WhereMultidirectionalBroadcast,
     "WhereBroadcastHighRankCond": make_WhereBroadcastHighRankCond,
@@ -7124,6 +7354,7 @@ TEST_INPUTS = {
     "ConvTranspose2dOutputShape": [f32(np.arange(0.0, 9.0), (1, 1, 3, 3))],
     "ConvTransposeBias2d": [f32(np.arange(0.0, 9.0), (1, 1, 3, 3))],
     "ConvTransposeBias2dBatched": [f32(np.arange(0.0, 18.0), (2, 1, 3, 3))],
+    "ConvTransposeGroup2d": [rand_f32(34, (2, 4, 3, 3))],
     "ConvTransposeSharedInput": [rand_f32(33, (1, 2, 3, 3))],
     "ConvWithAsymmetricPadding": [f32(np.arange(0.0, 35.0), (1, 1, 7, 5))],
     "ConvSameUpperEvenKernel": [f32(np.arange(0.0, 16.0), (1, 1, 4, 4))],
@@ -7277,6 +7508,7 @@ TEST_INPUTS = {
     "LSTMPeepholes": [f32(np.arange(1.0, 9.0), (1, 2, 4))],
     "LayerNormalization2d": [f32(np.arange(0.0, 12.0), (3, 4))],
     "LayerNormalization4d": [f32(np.arange(0.0, 120.0), (2, 3, 4, 5))],
+    "LayerNormalizationAxis0": [f32([0.5, -1.0, 2.0, 3.5, -0.25, 1.0], (2, 3))],
     "Less": [
         f32([1.0, 2.0, 3.0], (3,)),
         f32([4.0, 2.0, 6.0], (3,)),
@@ -7318,6 +7550,7 @@ TEST_INPUTS = {
             (24,),
         )
     ],
+    "ThresholdedRelu": [f32([-2.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.5], (8,))],
     "LinearWithSelu": [f32(np.full(48, 1.0), (2, 24))],
     "LinearWithSigmoid": [f32(np.full(48, 1.0), (2, 24))],
     "Linear_16": [f32(np.full(1600, 1.0), (16, 100))],
@@ -7692,6 +7925,10 @@ TEST_INPUTS = {
         i64([10], (1,)),
         i64([2], (1,)),
     ],
+    "ReshapeRuntimeShape": [f32([1, 2, 3, 4, 5, 6], (2, 3)), i64([3, 2], (2,))],
+    "ExpandRuntimeShape": [f32([1, 2, 3], (1, 3)), i64([4, 3], (2,))],
+    "ConstantOfShapeRuntimeShape": [i64([2, 4], (2,))],
+    "RangeIntermediate": [f32([1.0], (1,)), f32([10.0], (1,)), f32([2.0], (1,))],
     "Reciprocal": [
         f32(
             [
@@ -7716,6 +7953,8 @@ TEST_INPUTS = {
     "Slice_Default_Axis": [rand_f32(2, (20, 10, 5))],
     "Slice_Default_Steps": [rand_f32(3, (20, 10, 5))],
     "Slice_Neg": [rand_f32(4, (20, 10, 5))],
+    "Slice_Indivisible_Step": [rand_f32(5, (4, 5))],
+    "Slice_DynDim": [rand_f32(6, (3, 4))],
     "Softmax1d": [f32([-1.0, 0.0, 1.0], (3,))],
     "Softmax2d": [f32([-1.0, 0.0, 1.0], (1, 3))],
     "Softmax3d": [
@@ -7841,6 +8080,7 @@ TEST_INPUTS = {
         f32([-0.4146898090839386, -0.46591925621032715, 0.5617253184318542, 0.056169308722019196], (1, 4)),
     ],
     "Swish": [f32([1.0, -2.0, 3.0, 0.5, -1.0, 2.0], (6,))],
+    "SwishWithAlpha": [f32([1.0, -2.0, 3.0, 0.5, -1.0, 2.0], (6,))],
     "Tanh": [
         f32(
             [
@@ -8142,6 +8382,30 @@ def _convtranspose_outputshape_reference(model, feeds):
 
 
 # Models whose expected outputs the ReferenceEvaluator cannot compute.
+def _convtranspose_group_reference(model, feeds):
+    """Grouped ConvTranspose computed directly (stride 1, no padding, no dilation);"""
+    from onnx import numpy_helper
+
+    init = {t.name: numpy_helper.to_array(t) for t in model.graph.initializer}
+    node = model.graph.node[0]
+    group = [a.i for a in node.attribute if a.name == "group"][0]
+    x, w, b = feeds["X"], init["W"], init["B"]
+    n, cin, h, wd = x.shape
+    _, cout_g, kh, kw = w.shape
+    cin_g = cin // group
+    y = np.zeros((n, cout_g * group, h + kh - 1, wd + kw - 1), dtype=np.float64)
+    for g in range(group):
+        for ic in range(cin_g):
+            for oc in range(cout_g):
+                for i in range(h):
+                    for j in range(wd):
+                        y[:, g * cout_g + oc, i:i + kh, j:j + kw] += (
+                            x[:, g * cin_g + ic, i, j][:, None, None] * w[g * cin_g + ic, oc]
+                        )
+    y += b.reshape(1, -1, 1, 1)
+    return [y.astype(np.float32)]
+
+
 def _batchnorm_reference(model, feeds):
     """Inference-mode batch normalization, computed directly.
 
@@ -8208,6 +8472,7 @@ EXPECTED_OVERRIDES = {
     "MaxPool2d_AsymPad": _maxpool2d_reference,
     "MeanMultidirectionalBroadcast": _mean_reference,
     "ConvTranspose2dOutputShape": _convtranspose_outputshape_reference,
+    "ConvTransposeGroup2d": _convtranspose_group_reference,
     "IdentityWeightBatchNorm": _batchnorm_reference,
     "BatchNormEpsilon": _batchnorm_reference,
     "BatchNormReluEpsilon": _batchnorm_reference,

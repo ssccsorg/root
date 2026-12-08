@@ -358,17 +358,7 @@ else()
 endif()
 
 #---Check for nlohmann/json.hpp---------------------------------------------------------
-if(NOT builtin_nlohmannjson)
-  # ROOTEve wants to know if it comes with json_fwd.hpp:
-  if(TARGET nlohmann_json::nlohmann_json)
-    get_target_property(inc_dirs nlohmann_json::nlohmann_json INTERFACE_INCLUDE_DIRECTORIES)
-    foreach(dir ${inc_dirs})
-      if(EXISTS "${dir}/nlohmann/json_fwd.hpp")
-        target_compile_definitions(nlohmann_json::nlohmann_json INTERFACE NLOHMANN_JSON_PROVIDES_FWD_HPP)
-      endif()
-    endforeach()
-  endif()
-else()
+if(builtin_nlohmannjson)
   add_subdirectory(builtins/nlohmann)
 endif()
 
@@ -487,6 +477,17 @@ endif()
 message(STATUS "Looking for Python")
 # On macOS, prefer user-provided Pythons.
 set(Python3_FIND_FRAMEWORK LAST)
+
+# FindPython only accepts interpreters whose ABI matches Python3_FIND_ABI, a
+# list of four flags: pydebug, pymalloc, unicode and gil_disabled. On POSIX the
+# default is ANY;ANY;ANY;OFF, so a free-threaded interpreter is skipped even
+# when it comes first in PATH or is the active virtual environment. Allow
+# gil_disabled too (the flag exists since CMake 3.30). The regular interpreter
+# is still tried first within the same location.
+# See https://cmake.org/cmake/help/latest/module/FindPython.html#hints
+if(NOT DEFINED Python3_FIND_ABI AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
+  set(Python3_FIND_ABI "ANY" "ANY" "ANY" "ANY")
+endif()
 
 # Even if we don't build PyROOT, one still need python executable to run some scripts
 list(APPEND python_components Interpreter)
@@ -1135,13 +1136,14 @@ if(builtin_jsroot)
   add_subdirectory(builtins/jsroot)
   set(JSROOT_CUSTOM_LOCATION "")
 elseif(http OR webgui)
-  message(WARNING "Without builtin_jsroot option http and webgui components are not working offline")
+  message(SEND_ERROR "Without builtin_jsroot option http and webgui components are not working offline and in batch mode")
+  list(APPEND HOTFIX_BUILD_FLAGS -Dbuiltin_jsroot=ON)
   set(JSROOT_CUSTOM_LOCATION "https://root.cern/js/7.12.0/")
 endif()
 
 
 #------------------------------------------------------------------------------------
-if(http AND builtin_jsroot)
+if((http OR webgui) AND builtin_jsroot)
   if(builtin_mathjax)
     ROOT_CHECK_CONNECTION("builtin_mathjax=OFF")
     if (NO_CONNECTION)
@@ -1150,7 +1152,8 @@ if(http AND builtin_jsroot)
     endif()
     add_subdirectory(builtins/mathjax)
   else()
-    message(WARNING "Without builtin_mathjax option TMathText rendering will not work in jsroot")
+    message(SEND_ERROR "Without builtin_mathjax option TMathText rendering will not work")
+    list(APPEND HOTFIX_BUILD_FLAGS -Dbuiltin_mathjax=ON)
   endif()
 endif()
 
@@ -1165,7 +1168,8 @@ if(webgui)
     add_subdirectory(builtins/openui5)
     set(OPENUI5_CUSTOM_LOCATION "")
   else()
-    message(WARNING "Without builtin_openui5 option webgui components will not work offline")
+    message(SEND_ERROR "Without builtin_openui5 option webgui components will not work offline")
+    list(APPEND HOTFIX_BUILD_FLAGS -Dbuiltin_openui5=ON)
     set(OPENUI5_CUSTOM_LOCATION "https://sdk.openui5.org/1.152.0/")
   endif()
 endif()
@@ -1177,7 +1181,7 @@ if(webgui AND root7)
   if(builtin_rendercore)
     ROOT_CHECK_CONNECTION("root7=OFF")
     if (NO_CONNECTION)
-      message(SEND_ERROR "builtin_rendercore=ON requires internet connection, check it, place the RenderCore tarball in ROOT_DOWNLOAD_DIR or disable root7")
+      message(SEND_ERROR "builtin_rendercore=ON requires internet connection, check it, place the RenderCore and RenderCore-assets tarballs in ROOT_DOWNLOAD_DIR or disable root7")
       list(APPEND HOTFIX_BUILD_FLAGS -Droot7=OFF)
     endif()
     add_subdirectory(builtins/rendercore)

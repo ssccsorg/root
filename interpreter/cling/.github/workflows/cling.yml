@@ -2,21 +2,26 @@ name: Cling Build and Test
 
 on:
   push:
-    paths:
+    branches:
       - '**'
   workflow_dispatch:
 
 jobs:
   build-and-test:
-    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest] # Remove macos-latest until exceptions are not supported by JITed code on Apple Silicon
+        os:
+          - ubuntu-24.04
+          - ubuntu-26.04
+    runs-on: ${{ matrix.os }}
+
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+
     steps:
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libedit-dev
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Checkout LLVM
         uses: actions/checkout@v6
@@ -24,14 +29,11 @@ jobs:
           repository: root-project/llvm-project
           path: llvm
           ref: cling-latest
-          fetch-depth: 1
 
       - name: Checkout Cling
         uses: actions/checkout@v6
         with:
-          repository: root-project/cling
           path: cling
-          fetch-depth: 1
 
       - name: Prepare build directory
         run: |
@@ -41,6 +43,8 @@ jobs:
         working-directory: build
         run: |
           cmake ../llvm/llvm/ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DLLVM_EXTERNAL_PROJECTS=cling \
             -DLLVM_EXTERNAL_CLING_SOURCE_DIR=../cling/ \
             -DLLVM_ENABLE_PROJECTS="clang" \

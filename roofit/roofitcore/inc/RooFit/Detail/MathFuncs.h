@@ -84,12 +84,18 @@ double bernstein(double x, double xmin, double xmax, DoubleArray coefs, int nCoe
    return result;
 }
 
-/// @brief Function to evaluate an un-normalized RooGaussian.
-inline double gaussian(double x, double mean, double sigma)
+/// Evaluate the logarithm of an un-normalized Gaussian.
+inline double logGaussian(double x, double mean, double sigma)
 {
    const double arg = x - mean;
    const double sig = sigma;
-   return std::exp(-0.5 * arg * arg / (sig * sig));
+   return -0.5 * arg * arg / (sig * sig);
+}
+
+/// @brief Function to evaluate an un-normalized Gaussian.
+inline double gaussian(double x, double mean, double sigma)
+{
+   return std::exp(logGaussian(x, mean, sigma));
 }
 
 template <typename DoubleArray>
@@ -175,19 +181,6 @@ double multipdf(int idx, DoubleArray pdfs)
    }
    */
    return pdfs[idx];
-}
-
-template <typename DoubleArray>
-double constraintSum(DoubleArray comp, unsigned int compSize)
-{
-   double sum = 0;
-#if defined(__CLING__) && defined(R__HAS_CLAD)
-#pragma clad checkpoint loop
-#endif
-   for (unsigned int i = 0; i < compSize; i++) {
-      sum -= std::log(comp[i]);
-   }
-   return sum;
 }
 
 inline unsigned int uniformBinNumber(double low, double high, double val, unsigned int numBins, double coef)
@@ -447,22 +440,19 @@ inline double chi2Asymmetric(double mu, double weight, double errLo, double errH
    return diff * diff / sigma2;
 }
 
-inline double nll(double pdf, double weight, int binnedL, int doBinOffset)
+/// The negative log-likelihood of one bin in a binned fit.
+inline double nll(double pdf, double weight, int doBinOffset)
 {
-   if (binnedL) {
-      // Special handling of this case since std::log(Poisson(0,0)=0 but can't be
-      // calculated with usual log-formula since std::log(mu)=0. No update of result
-      // is required since term=0.
-      if (std::abs(pdf) < 1e-10 && std::abs(weight) < 1e-10) {
-         return 0.0;
-      }
-      if (doBinOffset) {
-         return pdf - weight - weight * (std::log(pdf) - std::log(weight));
-      }
-      return pdf - weight * std::log(pdf) + TMath::LnGamma(weight + 1);
-   } else {
-      return -weight * std::log(pdf);
+   // Special handling of this case since std::log(Poisson(0,0)=0 but can't be
+   // calculated with usual log-formula since std::log(mu)=0. No update of result
+   // is required since term=0.
+   if (std::abs(pdf) < 1e-10 && std::abs(weight) < 1e-10) {
+      return 0.0;
    }
+   if (doBinOffset) {
+      return pdf - weight - weight * (std::log(pdf) - std::log(weight));
+   }
+   return pdf - weight * std::log(pdf) + TMath::LnGamma(weight + 1);
 }
 
 template <typename DoubleArray>
@@ -983,8 +973,8 @@ typename ValueAndPushforwardOf<double, T>::type expm1OverX_pushforward(double x,
 inline void exponentialIntegral_pullback(double xMin, double xMax, double constant, double d_out, double *d_xMin,
                                          double *d_xMax, double *d_constant)
 {
-   *d_xMin -= d_out * std::exp(constant * xMin);
-   *d_xMax += d_out * std::exp(constant * xMax);
+   *d_xMin -= d_out * ::std::exp(constant * xMin);
+   *d_xMax += d_out * ::std::exp(constant * xMax);
    *d_constant += d_out * ::RooFit::Detail::MathFuncs::exponentialIntegralDConstant(xMin, xMax, constant);
 }
 
@@ -994,7 +984,7 @@ exponentialIntegral_pushforward(double xMin, double xMax, double constant, doubl
                                 double d_constant)
 {
    return {::RooFit::Detail::MathFuncs::exponentialIntegral(xMin, xMax, constant),
-           -std::exp(constant * xMin) * d_xMin + std::exp(constant * xMax) * d_xMax +
+           -::std::exp(constant * xMin) * d_xMin + ::std::exp(constant * xMax) * d_xMax +
               ::RooFit::Detail::MathFuncs::exponentialIntegralDConstant(xMin, xMax, constant) * d_constant};
 }
 

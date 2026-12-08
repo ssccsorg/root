@@ -1884,10 +1884,6 @@ ROOT::RResult<std::uint32_t> ROOT::Internal::RNTupleSerializer::SerializeFooter(
    // Attributes
    frame = pos;
    const auto nAttributeSets = desc.GetNAttributeSets();
-   if (nAttributeSets > 0) {
-      R__LOG_WARNING(NTupleLog()) << "RNTuple Attributes are experimental. They are not guaranteed to be readable "
-                                     "back in the future (but your main data is)";
-   }
    pos += SerializeListFramePreamble(nAttributeSets, *where);
    for (const auto &attrSet : desc.GetAttrSetIterable()) {
       if (auto res = SerializeAttributeSet(attrSet, *where)) {
@@ -2063,6 +2059,7 @@ ROOT::RResult<void> ROOT::Internal::RNTupleSerializer::DeserializeFooter(const v
       } else {
          return R__FORWARD_ERROR(res);
       }
+      std::uint32_t nSkippedGroups = 0; // empty cluster groups are skipped
       for (std::uint32_t groupId = 0; groupId < nClusterGroups; ++groupId) {
          RClusterGroup clusterGroup;
          if (auto res = DeserializeClusterGroup(bytes, fnFrameSizeLeft(), clusterGroup)) {
@@ -2071,9 +2068,17 @@ ROOT::RResult<void> ROOT::Internal::RNTupleSerializer::DeserializeFooter(const v
             return R__FORWARD_ERROR(res);
          }
 
+         if (clusterGroup.fEntrySpan == 0) {
+            // Note that we should not use the number of clusters to check for empty cluster groups to ensure that the
+            // entry number accounting stays correct.
+            R__LOG_WARNING(ROOT::Internal::NTupleLog()) << "Skipping empty cluster group";
+            nSkippedGroups++;
+            continue;
+         }
+
          descBuilder.AddToOnDiskFooterSize(clusterGroup.fPageListEnvelopeLink.fLocator.GetNBytesOnStorage());
          RClusterGroupDescriptorBuilder clusterGroupBuilder;
-         clusterGroupBuilder.ClusterGroupId(groupId)
+         clusterGroupBuilder.ClusterGroupId(groupId - nSkippedGroups)
             .PageListLocator(clusterGroup.fPageListEnvelopeLink.fLocator)
             .PageListLength(clusterGroup.fPageListEnvelopeLink.fLength)
             .MinEntry(clusterGroup.fMinEntry)
@@ -2093,10 +2098,6 @@ ROOT::RResult<void> ROOT::Internal::RNTupleSerializer::DeserializeFooter(const v
          bytes += res.Unwrap();
       } else {
          return R__FORWARD_ERROR(res);
-      }
-      if (nAttributeSets > 0) {
-         R__LOG_WARNING(NTupleLog()) << "RNTuple Attributes are experimental. They are not guaranteed to be readable "
-                                        "back in the future (but your main data is)";
       }
       for (std::uint32_t attrSetId = 0; attrSetId < nAttributeSets; ++attrSetId) {
          Internal::RNTupleAttrSetDescriptorBuilder attrSetDescBld;

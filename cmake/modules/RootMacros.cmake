@@ -1075,13 +1075,10 @@ endfunction()
 #                        BUILTINS dep1 dep2              # dependencies to builtins)
 #---------------------------------------------------------------------------------------------------
 function(ROOT_LINKER_LIBRARY library)
-  CMAKE_PARSE_ARGUMENTS(ARG "DLLEXPORT;CMAKENOEXPORT;TEST;NOINSTALL" "TYPE" "LIBRARIES;DEPENDENCIES;BUILTINS"  ${ARGN})
+  CMAKE_PARSE_ARGUMENTS(ARG "DLLEXPORT;CMAKENOEXPORT;NOINSTALL" "TYPE" "LIBRARIES;DEPENDENCIES;BUILTINS"  ${ARGN})
   ROOT_GET_SOURCES(lib_srcs src ${ARG_UNPARSED_ARGUMENTS})
   if(NOT ARG_TYPE)
     set(ARG_TYPE SHARED)
-  endif()
-  if(ARG_TEST) # we are building a test, so add EXCLUDE_FROM_ALL
-    set(_all EXCLUDE_FROM_ALL)
   endif()
   if(TARGET ${library})
     message(FATAL_ERROR "Target ${library} already exists.")
@@ -1138,7 +1135,7 @@ function(ROOT_LINKER_LIBRARY library)
   endif()
 
   #----Installation details-------------------------------------------------------
-  if(NOT ARG_TEST AND NOT ARG_NOINSTALL AND CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+  if(NOT ARG_NOINSTALL AND CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     if(NOT MSVC)
       ROOT_APPEND_LIBDIR_TO_INSTALL_RPATH(${library} ${CMAKE_INSTALL_LIBDIR})
     endif()
@@ -1584,15 +1581,12 @@ endfunction()
 #---ROOT_EXECUTABLE( <name> source1 source2 ... LIBRARIES library1 library2 ... BUILTINS dep1 dep2 ...)
 #---------------------------------------------------------------------------------------------------
 function(ROOT_EXECUTABLE executable)
-  CMAKE_PARSE_ARGUMENTS(ARG "CMAKENOEXPORT;NOINSTALL;TEST" "" "LIBRARIES;BUILTINS;ADDITIONAL_COMPILE_FLAGS"  ${ARGN})
+  CMAKE_PARSE_ARGUMENTS(ARG "CMAKENOEXPORT;NOINSTALL" "" "LIBRARIES;BUILTINS;ADDITIONAL_COMPILE_FLAGS"  ${ARGN})
   ROOT_GET_SOURCES(exe_srcs src ${ARG_UNPARSED_ARGUMENTS})
   set(executable_name ${executable})
   if(TARGET ${executable})
     message("Target ${executable} already exists. Renaming target name to ${executable}_new")
     set(executable ${executable}_new)
-  endif()
-  if(ARG_TEST) # we are building a test, so add EXCLUDE_FROM_ALL
-    set(_all EXCLUDE_FROM_ALL)
   endif()
   if(NOT (PROJECT_NAME STREQUAL "ROOT"))
     # only for non-ROOT executable use $ROOTSYS/include
@@ -1608,6 +1602,15 @@ function(ROOT_EXECUTABLE executable)
   endif()
   set_property(GLOBAL APPEND PROPERTY ROOT_EXPORTED_TARGETS ${executable})
   set_target_properties(${executable} PROPERTIES OUTPUT_NAME ${executable_name})
+  # roottest runs its executables from the binary directory of the CMakeLists.txt that declares
+  # them. The generator expression stops multi-config generators like Visual Studio from appending
+  # a per-config subdirectory.
+  set(roottest_source_dir "${CMAKE_SOURCE_DIR}/roottest")
+  cmake_path(IS_PREFIX roottest_source_dir "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE is_in_roottest)
+  if(is_in_roottest)
+    set_target_properties(${executable} PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
+  endif()
   if (ARG_ADDITIONAL_COMPILE_FLAGS)
     set_target_properties(${executable} PROPERTIES COMPILE_FLAGS ${ARG_ADDITIONAL_COMPILE_FLAGS})
   endif()
@@ -1720,27 +1723,30 @@ function(ROOT_PYTHON_PACKAGE pkgname)
 
   list(REMOVE_DUPLICATES bytecode_dirs)
 
+  # Stamp files so CMake knows if it needs to copy or compile.
+  # If any of the inputs is newer than any of the stamp files,
+  # copy and compile are triggered. Using stamp files simplifies
+  # the required dependency checks, and frees us from having to
+  # list the platform-dependent bytecode filenames.
+  set(copy_stamp ${pkg_path_build}/${pkgname}-copy.stamp)
+  set(bytecode_stamp ${pkg_path_build}/${pkgname}-pybytecode.stamp)
+
   add_custom_command(
-    OUTPUT ${py_sources_in_build_tree}
+    OUTPUT ${copy_stamp}
     ${copy_commands}
+    COMMAND ${CMAKE_COMMAND} -E touch ${copy_stamp}
     DEPENDS ${py_sources_in_source_dir}
     COMMENT "Copying ${pkgname} Python sources"
   )
 
   # Compile .py files
-
-  # Stamp file so CMake knows it doesn't need to re-compile. We can't set the
-  # actual bytecode files as the OUTPUT of the custom command, because their
-  # names are CPython implementation dependent and therefore not reliable.
-  set(bytecode_stamp ${pkg_path_build}/${pkgname}-pybytecode.stamp)
-
   # It's 10x faster to compile all in one go than in single invocations
   add_custom_command(
     OUTPUT ${bytecode_stamp}
     COMMAND ${Python3_EXECUTABLE} -m py_compile ${py_sources_in_build_tree}
     COMMAND ${Python3_EXECUTABLE} -O -m py_compile ${py_sources_in_build_tree}
     COMMAND ${CMAKE_COMMAND} -E touch ${bytecode_stamp}
-    DEPENDS ${py_sources_in_build_tree}
+    DEPENDS ${copy_stamp}
     COMMENT "Compiling ${pkgname} Python sources"
   )
 
@@ -1953,9 +1959,14 @@ function(ROOT_ADD_TEST test)
          set(ARG_PROJECT ${ARG_BUILD})
        endif()
     endif()
+    if(CMAKE_GENERATOR_PLATFORM)
+      # e.g. Win32, which Visual Studio doesn't pick by default
+      set(_platform --build-generator-platform ${CMAKE_GENERATOR_PLATFORM})
+    endif()
     add_test(NAME ${test} COMMAND ${CMAKE_CTEST_COMMAND}
       --build-and-test  ${ARG_SOURCE_DIR} ${ARG_BINARY_DIR}
       --build-generator ${CMAKE_GENERATOR}
+      ${_platform}
       --build-makeprogram ${CMAKE_MAKE_PROGRAM}
       --build-target ${ARG_BUILD}
       --build-project ${ARG_PROJECT}
@@ -2571,19 +2582,6 @@ endfunction()
 
 #-------------------------------------------------------------------------------
 #
-#  function ROOTTEST_SET_TESTOWNER(owner)
-#
-#  Specify the owner of the tests in the current directory. Note, that the owner
-#  can be specified for each test individually, as well.
-#
-#-------------------------------------------------------------------------------
-function(ROOTTEST_SET_TESTOWNER owner)
-  set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-               PROPERTY ROOTTEST_TEST_OWNER ${owner})
-endfunction(ROOTTEST_SET_TESTOWNER)
-
-#-------------------------------------------------------------------------------
-#
 # function ROOTTEEST_TARGETNAME_FROM_FILE(<resultvar> <filename>)
 #
 # Construct a target name for a given file <filename> and store its name into
@@ -3002,8 +3000,12 @@ macro(ROOTTEST_GENERATE_EXECUTABLE executable)
   CMAKE_PARSE_ARGUMENTS(ARG "" "RESOURCE_LOCK" "LIBRARIES;COMPILE_FLAGS;DEPENDS;FIXTURES_SETUP;FIXTURES_CLEANUP;FIXTURES_REQUIRED" ${ARGN})
 
   add_executable(${executable} EXCLUDE_FROM_ALL ${ARG_UNPARSED_ARGUMENTS})
-  set_target_properties(${executable} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-  set_property(TARGET ${executable} PROPERTY BUILD_WITH_INSTALL_RPATH OFF) # will never be installed anyway
+  set_target_properties(${executable} PROPERTIES
+    BUILD_WITH_INSTALL_RPATH OFF # will never be installed anyway
+    # The generator expression stops multi-config generators like Visual
+    # Studio from appending a per-config subdirectory:
+    RUNTIME_OUTPUT_DIRECTORY $<1:${CMAKE_CURRENT_BINARY_DIR}>
+  )
 
   set_property(TARGET ${executable}
                APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR})
@@ -3078,12 +3080,6 @@ macro(ROOTTEST_GENERATE_EXECUTABLE executable)
     set_property(TEST ${GENERATE_EXECUTABLE_TEST} APPEND PROPERTY FIXTURES_REQUIRED CMAKE_BUILD_ALL)
   endif()
 
-  if(MSVC AND NOT CMAKE_GENERATOR MATCHES Ninja)
-    add_custom_command(TARGET ${executable} POST_BUILD
-       COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${executable}.exe
-                                        ${CMAKE_CURRENT_BINARY_DIR}/${executable}.exe)
-  endif()
-
 endmacro()
 
 #-------------------------------------------------------------------------------
@@ -3152,40 +3148,6 @@ macro(ROOTTEST_SETUP_MACROTEST)
   endif()
 
 endmacro(ROOTTEST_SETUP_MACROTEST)
-
-#-------------------------------------------------------------------------------
-# macro ROOTTEST_SETUP_EXECTEST()
-#
-# A helper macro to define the command to run an executable
-#-------------------------------------------------------------------------------
-macro(ROOTTEST_SETUP_EXECTEST)
-
-  find_program(realexec ${ARG_EXEC}
-               HINTS $ENV{PATH}
-               PATH ${CMAKE_CURRENT_BINARY_DIR}
-               PATH ${CMAKE_CURRENT_SOURCE_DIR})
-
-  # If no program was found, take it as is.
-  if(NOT realexec)
-    set(realexec ${ARG_EXEC})
-  endif()
-
-  if(MSVC)
-    if(${realexec} MATCHES "[.]py" AND NOT ${realexec} MATCHES "[.]exe")
-      set(realexec ${Python3_EXECUTABLE} ${realexec})
-    else()
-      set(realexec ${realexec})
-    endif()
-  endif()
-
-  set(command ${realexec})
-
-  unset(realexec CACHE)
-
-  set(checkstdout CHECKOUT)
-  set(checkstderr CHECKERR)
-
-endmacro(ROOTTEST_SETUP_EXECTEST)
 
 #-------------------------------------------------------------------------------
 #
@@ -3259,7 +3221,30 @@ function(ROOTTEST_ADD_TEST testname)
 
   # Setup executable test.
   if(ARG_EXEC)
-    ROOTTEST_SETUP_EXECTEST()
+    find_program(realexec ${ARG_EXEC}
+                 HINTS $ENV{PATH}
+                 PATH ${CMAKE_CURRENT_BINARY_DIR}
+                 PATH ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # If no program was found, take it as is.
+    if(NOT realexec)
+      set(realexec ${ARG_EXEC})
+    endif()
+
+    if(MSVC)
+      if(${realexec} MATCHES "[.]py" AND NOT ${realexec} MATCHES "[.]exe")
+        set(realexec ${Python3_EXECUTABLE} ${realexec})
+      else()
+        set(realexec ${realexec})
+      endif()
+    endif()
+
+    set(command ${realexec})
+
+    unset(realexec CACHE)
+
+    set(checkstdout CHECKOUT)
+    set(checkstderr CHECKERR)
   endif()
 
   if(ARG_COMMAND)
@@ -3569,135 +3554,6 @@ function(ROOTTEST_ADD_TEST testname)
 
 endfunction(ROOTTEST_ADD_TEST)
 
-#-------------------------------------------------------------------------------
-#
-# function ROOTTEST_ADD_UNITTEST_DIR(libraries...)
-#
-# This function defines a roottest unit test using Google Test.
-# All files in this directory will end up in a unit test binary and run as a
-# single test.
-#
-#-------------------------------------------------------------------------------
-
-function(ROOTTEST_ADD_UNITTEST_DIR)
-  CMAKE_PARSE_ARGUMENTS(ARG
-    "WILLFAIL"
-    ""
-    "COPY_TO_BUILDDIR;DEPENDS;OPTS;LABELS;ENVIRONMENT"
-    ${ARGN})
-
-  # Test name
-  ROOTTEST_TARGETNAME_FROM_FILE(testprefix .)
-  set(fulltestname ${testprefix}_unittests)
-  set(binary ${testprefix}_exe)
-  file(GLOB unittests_SRC
-    "*.h"
-    "*.hh"
-    "*.hpp"
-    "*.hxx"
-    "*.cpp"
-    "*.cxx"
-    "*.cc"
-    "*.C"
-    )
-
-  if(MSVC AND NOT CMAKE_GENERATOR MATCHES Ninja)
-    foreach(library ${ARG_UNPARSED_ARGUMENTS})
-      if(${library} MATCHES "[::]")
-        set(libraries ${libraries} ${library})
-      else()
-        set(libraries ${libraries} lib${library})
-      endif()
-    endforeach()
-  else()
-    set (libraries ${ARG_UNPARSED_ARGUMENTS})
-  endif()
-
-  add_executable(${binary} ${unittests_SRC})
-  target_link_libraries(${binary} PRIVATE GTest::gtest GTest::gtest_main ${libraries})
-  set_property(TARGET ${binary} PROPERTY BUILD_WITH_INSTALL_RPATH OFF) # will never be installed anyway
-
-  if(TARGET ROOTStaticSanitizerConfig)
-    target_link_libraries(${binary} PRIVATE ROOTStaticSanitizerConfig)
-  endif()
-
-  # Mark the test as known to fail.
-  if(ARG_WILLFAIL)
-    set(willfail WILLFAIL)
-  endif()
-
-  if(ARG_LABELS)
-    set(labels LABELS ${ARG_LABELS})
-    if(testowner)
-      set(labels ${labels} ${testowner})
-    endif()
-  else()
-    if(testowner)
-      set(labels LABELS ${testowner})
-    endif()
-  endif()
-
-  # Add ownership and test labels.
-  get_property(testowner DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                         PROPERTY ROOTTEST_TEST_OWNER)
-
-  if(ARG_TESTOWNER)
-    set(testowner ${ARG_TESTOWNER})
-  endif()
-
-  if(ARG_LABELS)
-    set(labels LABELS ${ARG_LABELS})
-    if(testowner)
-      set(labels ${labels} ${testowner})
-    endif()
-  else()
-    if(testowner)
-      set(labels LABELS ${testowner})
-    endif()
-  endif()
-
-  # Copy files into the build directory first.
-  if(ARG_COPY_TO_BUILDDIR)
-    foreach(copyfile ${ARG_COPY_TO_BUILDDIR})
-      get_filename_component(absfilep ${copyfile} ABSOLUTE)
-      set(copy_files ${copy_files} ${absfilep})
-    endforeach()
-    set(copy_to_builddir COPY_TO_BUILDDIR ${copy_files})
-  endif()
-
-  # Add dependencies. If the test depends on a macro file, the macro
-  # will be compiled and the dependencies are set accordingly.
-  if(ARG_DEPENDS)
-    foreach(dep ${ARG_DEPENDS})
-      if(${dep} MATCHES "[.]C" OR ${dep} MATCHES "[.]cxx" OR ${dep} MATCHES "[.]h")
-        ROOTTEST_COMPILE_MACRO(${dep})
-        list(APPEND deplist ${COMPILE_MACRO_TEST})
-      elseif(NOT ${dep} MATCHES "^roottest-")
-        list(APPEND deplist ${testprefix}-${dep})
-      else()
-        list(APPEND deplist ${dep})
-      endif()
-    endforeach()
-  endif(ARG_DEPENDS)
-
-  set(pythonpaths ${localruntimedir} $ENV{PYTHONPATH})
-  cmake_path(CONVERT "${pythonpaths}" TO_NATIVE_PATH_LIST pythonpaths_native)
-
-  set(environment ENVIRONMENT
-                  ${ROOTTEST_ENV_EXTRA}
-                  ${ARG_ENVIRONMENT}
-                  PYTHONPATH=${pythonpaths_native})
-
-  ROOT_ADD_TEST(${fulltestname} COMMAND ${binary}
-    ${environment}
-    ${willfail}
-    ${labels}
-    ${copy_to_builddir}
-    TIMEOUT 600
-    DEPENDS ${deplist}
-    )
-endfunction(ROOTTEST_ADD_UNITTEST_DIR)
-
 #----------------------------------------------------------------------------
 # find_python_module(module [REQUIRED] [QUIET])
 #----------------------------------------------------------------------------
@@ -3749,22 +3605,6 @@ function(ROOT_SET_OUTPUT_DIRECTORIES library)
         set_target_properties(${library} PROPERTIES ARCHIVE_OUTPUT_DIRECTORY_${OUTPUTCONFIG} ${CMAKE_CURRENT_BINARY_DIR})
       endforeach(OUTPUTCONFIG CMAKE_CONFIGURATION_TYPES)
    endif()
-endfunction()
-
-#---------------------------------------------------------------------------------------------------
-# function ROOTTEST_LINKER_LIBRARY( <name> source1 source2 ...[TYPE STATIC|SHARED] [DLLEXPORT]
-#                                   [NOINSTALL] LIBRARIES library1 library2 ...
-#                                   DEPENDENCIES dep1 dep2
-#                                   BUILTINS dep1 dep2)
-#
-# this function simply calls the ROOT function ROOT_LINKER_LIBRARY, and sets the output directories
-# from the standard output directory (CMAKE_CURRENT_BINARY_DIR/$<CONFIG>) to its parent directory
-# (CMAKE_CURRENT_BINARY_DIR) on Windows
-#
-#---------------------------------------------------------------------------------------------------
-function(ROOTTEST_LINKER_LIBRARY library)
-   ROOT_LINKER_LIBRARY(${ARGV})
-   ROOT_SET_OUTPUT_DIRECTORIES(${library})
 endfunction()
 
 #---------------------------------------------------------------------------------------------------

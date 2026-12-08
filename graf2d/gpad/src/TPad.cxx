@@ -792,11 +792,12 @@ void TPad::Clear(Option_t *option)
 
    if (!fPadPaint) {
       SafeDelete(fView);
-      if (fPrimitives) fPrimitives->Clear(option);
-      if (fFrame) {
-         if (! ROOT::Detail::HasBeenDeleted(fFrame)) delete fFrame;
-         fFrame = nullptr;
+      if (fPrimitives) {
+         // do not let primitives delete frame
+         fPrimitives->Remove(fFrame);
+         fPrimitives->Clear(option);
       }
+      SafeDelete(fFrame);
    }
    if (fCanvas) fCanvas->Cleared(this);
 
@@ -1151,8 +1152,11 @@ void TPad::Close(Option_t *)
    if (!fMother) return;
    if (ROOT::Detail::HasBeenDeleted(fMother)) return;
 
-   if (fPrimitives)
+   if (fPrimitives) {
+      // do not let primitives delete frame
+      fPrimitives->Remove(fFrame);
       fPrimitives->Clear();
+   }
    if (fView) {
       if (!ROOT::Detail::HasBeenDeleted(fView)) delete fView;
       fView = nullptr;
@@ -2272,7 +2276,8 @@ void TPad::ExecuteEventAxis(Int_t event, Int_t px, Int_t py, TAxis *axis)
          inter->ratio2 = (AbsPixeltoY(py) - GetUymin())/(GetUymax() - GetUymin());
          inter->py2old = GetUymin() + inter->ratio2 * (GetUymax() - GetUymin());
       }
-      inter->PaintZoomBox(*this);
+      if (!view)
+         inter->PaintZoomBox(*this);
       break;
 
    case kWheelUp: {
@@ -2784,18 +2789,18 @@ void TPad::UpdateAsync()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Get frame.
+/// Get frame
+/// Create new instance if not exists before
 
 TFrame *TPad::GetFrame()
 {
-   if (!fPrimitives) fPrimitives = new TList;
-   TFrame     *frame = (TFrame*)GetListOfPrimitives()->FindObject(fFrame);
-   if (!frame) frame = (TFrame*)GetListOfPrimitives()->FindObject("TFrame");
-   fFrame = frame;
+   if (!fFrame && fPrimitives)
+      fFrame = dynamic_cast<TFrame *>(fPrimitives->FindObject("TFrame"));
    if (!fFrame) {
-      if (!frame) fFrame = new TFrame(0,0,1,1);
+      fFrame = new TFrame(0, 0, 1, 1);
       Int_t framecolor = GetFrameFillColor();
-      if (!framecolor) framecolor = GetFillColor();
+      if (!framecolor)
+         framecolor = GetFillColor();
       fFrame->SetFillColor(framecolor);
       fFrame->SetFillStyle(GetFrameFillStyle());
       fFrame->SetLineColor(GetFrameLineColor());
@@ -2803,11 +2808,16 @@ TFrame *TPad::GetFrame()
       fFrame->SetLineWidth(GetFrameLineWidth());
       fFrame->SetBorderSize(GetFrameBorderSize());
       fFrame->SetBorderMode(GetFrameBorderMode());
-   } else {
-      // Preexisting and now assigned to fFrame, let's make sure it is not
-      // deleted twice (the bit might have been set in TPad::Streamer)
-      fFrame->ResetBit(kCanDelete);
    }
+
+   // if frame deleted outside - handle this via RecursiveRemove
+   // can happen if pad->GetListOfPrimitives()->Clear() is called
+   fFrame->SetBit(kMustCleanup);
+
+   // do not let pad->GetListOfPrimitives()->Clear() delete frame
+   // so make double-protection to avoid stale fFrame pointer
+   fFrame->SetBit(kCanDelete, kFALSE);
+
    return fFrame;
 }
 
@@ -3577,7 +3587,7 @@ void TPad::PaintBorder(Color_t color, Bool_t /* tops */)
 
    box.PaintBorderOn(this, fX1, fY1, fX2, fY2,
                      fBorderSize, fBorderMode,
-                     InheritsFrom(TButton::Class()) && fBorderMode == -1 && TestBit(kFraming));
+                     InheritsFrom(TButton::Class()) && fBorderMode == -1 && GetFraming());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3638,17 +3648,16 @@ void TPad::PaintDate()
 
 void TPad::PaintPadFrame(Double_t xmin, Double_t ymin, Double_t xmax, Double_t ymax)
 {
-   if (!fPrimitives) fPrimitives = new TList;
-   TList *glist  = GetListOfPrimitives();
-   TFrame *frame = GetFrame();
+   auto frame = GetFrame();
    frame->SetX1(xmin);
    frame->SetX2(xmax);
    frame->SetY1(ymin);
    frame->SetY2(ymax);
-   if (!glist->FindObject(fFrame)) {
-      glist->AddFirst(frame);
-      fFrame->SetBit(kMustCleanup);
-   }
+   // frame add to primitives only when painted
+   if (!fPrimitives)
+      fPrimitives = new TList;
+   if (!fPrimitives->FindObject(frame))
+      fPrimitives->AddFirst(frame);
    frame->Paint();
 }
 
@@ -4984,41 +4993,45 @@ void TPad::Print(const char *filename, Option_t *option)
    Bool_t isweb = canv->IsWeb();
    Bool_t isbatch = gROOT->IsBatch() || canv->IsBatch();
 
-   // for a moment special handling of web canvas - check if can save directly
-   if (isweb && pp)
-      if (pp->SaveAsImage(this, psname.Data(), gtype) != TVirtualPadPainter::kSaveNotImplemented)
-         return;
-
-   // to create HTML file web-based canvas functionality is invoked
-   if (gtype == TImage::kHtml) {
-      auto cmd = TString::Format("TWebCanvas::ProduceImage((TPad *) 0x%zx, \"%s\");", (size_t) this, psname.Data());
-      Long_t res = gROOT->ProcessLine(cmd);
-      if (!res)
-         Error("Print", "Fail create HTML file %s", psname.Data());
-      return;
-   }
-
+   // web canvas support more formats
    if (((!isbatch && image) || isweb) && pp) {
-      Color_t hc = canv->GetHighLightColor();
+      Color_t hc = -1;
 
       if (!isweb) {
+         hc = canv->GetHighLightColor();
          canv->SetHighLightColor(-1);
          Modified();
       }
-      canv->Update();
+
+      // update canvas (also web) to sync it with created image
+      if (!isbatch)
+         canv->Update();
 
       auto res = pp->SaveAsImage(this, psname.Data(), gtype);
 
-      if (!isweb)
+      if (!isweb && (hc != -1))
          canv->SetHighLightColor(hc);
 
-      if (res == TVirtualPadPainter::kSaveNotImplemented)
+      if ((res == TVirtualPadPainter::kSaveNotImplemented) && image)
          Warning("Print", "Unsupported image format %s, fallback to TImageDump", psname.Data());
       else if ((res == TVirtualPadPainter::kSaveOk) && !gSystem->AccessPathName(psname.Data()))
          Info("Print", "file %s has been created", psname.Data());
 
       if (res != TVirtualPadPainter::kSaveNotImplemented)
          return;
+   }
+
+   //==============Save pad/canvas as a HTML==============================
+   if (gtype == TImage::kHtml) {
+      Long_t res = 0;
+      auto h = gPluginMgr->FindHandler("TCanvasImp", "TWebCanvasImage");
+      if (h && h->LoadPlugin() != -1)
+         res = h->ExecPlugin(4, this, psname.Data(), 0, 0);
+      if (!res)
+         Error("Print", "Fail create HTML file %s", psname.Data());
+      else if (!gSystem->AccessPathName(psname.Data()))
+         Info("Print", "file %s has been created", psname.Data());
+      return;
    }
 
    //==============Save pad/canvas as a C++ script==============================
@@ -5330,15 +5343,17 @@ void TPad::RangeAxis(Double_t xmin, Double_t ymin, Double_t xmax, Double_t ymax)
 
 void TPad::RecursiveRemove(TObject *obj)
 {
-   if (fCanvas) {
-     if (obj == fCanvas->GetSelected()) fCanvas->SetSelected(nullptr);
-     if (obj == fCanvas->GetClickSelected()) fCanvas->SetClickSelected(nullptr);
+   if (obj == fView)
+      fView = nullptr;
+   if (obj == fFrame) {
+      fFrame = nullptr;
+      fModified = kTRUE;
    }
-   if (obj == fView) fView = nullptr;
    if (!fPrimitives) return;
    Int_t nold = fPrimitives->GetSize();
    fPrimitives->RecursiveRemove(obj);
-   if (nold != fPrimitives->GetSize()) fModified = kTRUE;
+   if (nold != fPrimitives->GetSize())
+      fModified = kTRUE;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -5875,8 +5890,9 @@ void TPad::SavePrimitive(std::ostream &out, Option_t * option /*= ""*/)
       out << "   " << cname << "->SetFrameBorderSize(" << GetFrameBorderSize() << ");\n";
 
    TFrame *frame = fFrame;
-   if (!frame)
-      frame = (TFrame *)GetPrimitive("TFrame");
+   if (!frame && fPrimitives)
+      frame = dynamic_cast<TFrame *>(fPrimitives->FindObject("TFrame"));
+
    if (frame) {
       if (frame->GetFillColor() != GetFillColor())
          out << "   " << cname << "->SetFrameFillColor(" << TColor::SavePrimitiveColor(frame->GetFillColor()) << ");\n";
@@ -6842,22 +6858,24 @@ void TPad::UseCurrentStyle()
       gStyle->SetOptLogz (fLogz);
    }
 
-   if (!fPrimitives) fPrimitives = new TList;
+   if (!fPrimitives)
+      fPrimitives = new TList;
    TIter next(GetListOfPrimitives());
-   TObject *obj;
 
-   while ((obj = next())) {
+   while (auto obj = next())
       obj->UseCurrentStyle();
-   }
 
-   TPaveText *title  = (TPaveText*)FindObject("title");
+   auto title = dynamic_cast<TPaveText *> (FindObject("title"));
    if (title) {
       if (gStyle->IsReading()) {
          title->SetFillColor(gStyle->GetTitleFillColor());
          title->SetTextFont(gStyle->GetTitleFont(""));
          title->SetTextColor(gStyle->GetTitleTextColor());
          title->SetBorderSize(gStyle->GetTitleBorderSize());
-         if (!gStyle->GetOptTitle()) delete title;
+         if (!gStyle->GetOptTitle()) {
+            fPrimitives->Remove(title);
+            delete title;
+         }
       } else {
          gStyle->SetTitleFillColor(title->GetFillColor());
          gStyle->SetTitleFont(title->GetTextFont());
@@ -6865,9 +6883,11 @@ void TPad::UseCurrentStyle()
          gStyle->SetTitleBorderSize(title->GetBorderSize());
       }
    }
-   if (fFrame) fFrame->UseCurrentStyle();
+   if (fFrame)
+      fFrame->UseCurrentStyle();
 
-   if (gStyle->IsReading()) Modified();
+   if (gStyle->IsReading())
+      Modified();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

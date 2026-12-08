@@ -79,6 +79,15 @@ list(APPEND _clad_extra_cmake_args -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=${CMAKE_I
 
 list(APPEND _clad_extra_cmake_args -DCLAD_BUILD_STATIC_ONLY=ON)
 
+# A cross build cannot run the clad-tblgen it builds for the target; clad takes
+# one built for the build machine as CLAD_TBLGEN.
+if(CLAD_TBLGEN)
+  list(APPEND _clad_extra_cmake_args -DCLAD_TBLGEN=${CLAD_TBLGEN})
+elseif(CMAKE_CROSSCOMPILING)
+  message(FATAL_ERROR "Cross-compiling clad needs a clad-tblgen built for the "
+                      "build machine: pass -DCLAD_TBLGEN=<path>.")
+endif()
+
 # Wrap download, configure and build steps in a script to log output
 set(_clad_extra_settings
   LOG_DOWNLOAD ON
@@ -112,8 +121,13 @@ else()
        DOWNLOAD_DIR ${ROOT_DOWNLOAD_DIR}
        URL ${lcgpackages}/clad-${ROOT_CLAD_VERSION}.tar.gz
            https://github.com/vgvassilev/clad/archive/refs/tags/v${ROOT_CLAD_VERSION}.tar.gz
-       URL_HASH SHA256=${ROOT_CLAD_HASH})
+       URL_HASH SHA256=${ROOT_CLAD_HASH}
+       # CMP0135 NEW behavior, which cling's cmake_minimum_required() resets
+       DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
   set(_clad_restore_cmd COMMAND git init -q)
+
+  # also add clad to list of external projects to provide full download lisr
+  set_property(GLOBAL APPEND PROPERTY ROOT_EXTERNAL_PROJECTS clad)
 endif()
 
 # list(APPEND _clad_patches_list "patch1.patch" "patch2.patch")

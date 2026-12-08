@@ -44,6 +44,7 @@ extern ParserFuncSignature ParseTanh;
 extern ParserFuncSignature ParseConv;
 extern ParserFuncSignature ParseConvTranspose;
 extern ParserFuncSignature ParseLeakyRelu;
+extern ParserFuncSignature ParseThresholdedRelu;
 extern ParserFuncSignature ParseGelu;
 extern ParserFuncSignature ParseSelu;
 extern ParserFuncSignature ParseSigmoid;
@@ -312,6 +313,7 @@ RModelParser_ONNX::RModelParser_ONNX() noexcept : fOperatorsMapImpl(std::make_un
    RegisterOperator("GRU", ParseGRU);
    RegisterOperator("Identity", ParseIdentity);
    RegisterOperator("LeakyRelu", ParseLeakyRelu);
+   RegisterOperator("ThresholdedRelu", ParseThresholdedRelu);
    RegisterOperator("LSTM", ParseLSTM);
    RegisterOperator("AveragePool", ParsePool);
    RegisterOperator("GlobalAveragePool", ParsePool);
@@ -878,8 +880,10 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
       }
       // no increment in nodes - something wrong
       if (nodesOrder.size() == psize) {
-         int ilast = nodesOrder.back();
-         std::cout << "cannot find a new node after " << graph.node(ilast).op_type() << " " << graph.node(ilast).name() << std::endl;
+         if (!nodesOrder.empty()) {
+            int ilast = nodesOrder.back();
+            std::cout << "cannot find a new node after " << graph.node(ilast).op_type() << " " << graph.node(ilast).name() << std::endl;
+         }
          throw std::runtime_error("TMVA::SOFIE - cannot find a new node ");
       }
    } while ((int)nodesOrder.size() < graph.node_size());

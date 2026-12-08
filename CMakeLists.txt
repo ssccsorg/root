@@ -37,23 +37,15 @@ foreach(directoryName IN ITEMS ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR} ${CMAKE_I
   endif()
 endforeach()
 
-set(policy_new CMP0072 CMP0076 CMP0077 CMP0079
-    CMP0116 # Ninja generators transform DEPFILEs from add_custom_command()
-    CMP0135 # Timestamps of downloaded archives are set to time of extraction
+set(policy_new
     CMP0144 # <PACKAGENAME>_ROOT (converted to upper case) can be used to search for dependencies
     CMP0156 CMP0179 #deduplicate static libraries when linker supports it
+    CMP0177 # install() DESTINATION paths are normalized
     CMP0218 # no special handling for `CMAKE_WARN_DEPRECATED` and `CMAKE_ERROR_DEPRECATED` variables
 )
 foreach(policy ${policy_new})
   if(POLICY ${policy})
     cmake_policy(SET ${policy} NEW)
-  endif()
-endforeach()
-
-set(policy_old CMP0126)
-foreach(policy ${policy_old})
-  if(POLICY ${policy})
-    cmake_policy(SET ${policy} OLD)
   endif()
 endforeach()
 
@@ -253,10 +245,10 @@ if(ccache)
 
   if(EXISTS ${CCACHE_COMMAND})
     message(STATUS "Found ccache: ${CCACHE_COMMAND}")
-    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ${CCACHE_COMMAND})
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_COMMAND})
+    set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE_COMMAND})
   else()
-    message(STATUS "Could NOT find ccache")
-    set(ccache OFF CACHE BOOL "Use ccache (disabled since ccache was not found)" FORCE)
+    message(WARNING "Could NOT find ccache (but ccache=${ccache})")
   endif()
 endif()
 
@@ -774,6 +766,21 @@ if(asan)
   sanitize_all_targets(${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+#---Printout all download URLs----------------------------------------------------------------------------------
+get_property(projlist GLOBAL PROPERTY ROOT_EXTERNAL_PROJECTS)
+if(projlist)
+  message(STATUS "Following packages will be downloaded to ${ROOT_DOWNLOAD_DIR} directory")
+  foreach(proj ${projlist})
+    ExternalProject_Get_Property(${proj} URL)
+    if(URL)
+      list(GET URL 0 url1)
+      message("       ${url1}")
+    endif()
+  endforeach()
+  message("")
+endif()
+
+
 cmake_host_system_information(RESULT PROCESSOR QUERY PROCESSOR_DESCRIPTION)
 
 message(STATUS "ROOT Configuration \n
@@ -783,7 +790,7 @@ ROOT Architecture: ${ROOT_ARCHITECTURE}
 Processor:         ${PROCESSOR} (${CMAKE_SYSTEM_PROCESSOR})
 Build type:        ${CMAKE_BUILD_TYPE}
 Install path:      ${CMAKE_INSTALL_PREFIX}
-Compiler:          ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}
+Compiler:          ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (Launcher: '${CMAKE_CXX_COMPILER_LAUNCHER}')
 C++ standard:      ${CMAKE_CXX_STANDARD}
 Compiler flags:")
 if(MSVC AND NOT CMAKE_GENERATOR MATCHES Ninja)

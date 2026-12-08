@@ -27,9 +27,11 @@ jobs:
       - name: Delete directories and files in llvm-project
         working-directory: llvm-project
         run: |
-          for d in bindings benchmark benchmarks gn test tests unittest unittests; do
+          for d in bindings benchmark benchmarks docs gn test tests unittest unittests; do
             find . -name $d -prune -exec rm -r "{}" \;
           done
+          find . -name "requirements*.txt" -delete
+          rm -r llvm/utils/git
           rm -r llvm/utils/vscode
           for f in $(ls -A); do
             [ -e ../root/interpreter/llvm-project/$f ] || rm -r $f

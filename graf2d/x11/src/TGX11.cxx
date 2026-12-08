@@ -922,6 +922,9 @@ void TGX11::FindBestVisual()
       fBlackPixel = BlackPixel((Display*)fDisplay, fScreenNumber);
       fWhitePixel = WhitePixel((Display*)fDisplay, fScreenNumber);
    }
+
+   ConfigureColorsHandler();
+
    if (gDebug > 1)
       Printf("Selected visual 0x%lx: depth %d, class %d, colormap: %s",
              fVisual->visualid, fDepth, fVisual->c_class,
@@ -987,6 +990,8 @@ void TGX11::FindUsableVisual(RXVisualInfo *vlist, Int_t nitems)
          XFreeColormap((Display*)fDisplay, attr.colormap);
    }
    XSetErrorHandler(oldErrorHandler);
+
+   ConfigureColorsHandler();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1396,7 +1401,7 @@ Int_t TGX11::AddWindowHandle()
 {
    Int_t maxid = 0;
    for (auto & pair : fWindows) {
-      if (!pair.second->fOpen) {
+      if (pair.second && !pair.second->fOpen) {
          pair.second->fOpen = 1;
          return pair.first;
       }
@@ -3213,6 +3218,9 @@ Int_t TGX11::SupportsExtension(const char *ext) const
 
 WinContext_t TGX11::GetWindowContext(Int_t wid)
 {
+   if ((wid < 0) || (fWindows.count(wid) == 0))
+      return (WinContext_t) nullptr;
+
    return (WinContext_t) fWindows[wid].get();
 }
 

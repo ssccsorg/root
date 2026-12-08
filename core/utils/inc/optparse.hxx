@@ -1,6 +1,28 @@
-// \file optparse.hxx
-///
-/// Small utility to parse cmdline options.
+/// \file optparse.hxx
+/// \author Giacomo Parolini <giacomo.parolini@cern.ch>
+/// \date 2025-10-09
+#ifndef ROOT_OptParse
+#define ROOT_OptParse
+
+#include <algorithm>
+#include <cassert>
+#include <charconv>
+#include <cstring>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <ROOT/StringUtils.hxx>
+
+namespace ROOT {
+
+/// \brief Small utility to parse cmdline options.
 ///
 /// Usage:
 /// ~~~{.cpp}
@@ -12,13 +34,15 @@
 ///    opts.AddFlag({"--recreate"});
 ///    opts.AddFlag({"-o"}, RCmdLineOpts::EFlagType::kWithArg);
 ///
-///    // NOTE: `args` should not contain the program name! It should usually be `argc + 1`.
-///    // For example `main(char **argv, int argc)` might call this function as:
-///    //    `ParseArgs(const_cast<const char**>(argv) + 1, argc - 1);`
+///    // NOTE: `args` should not contain the program name! It should usually be `argv + 1`.
+///    // For example `main(int argc, const char **argv)` might call this function as:
+///    //    `ParseArgs(argv + 1, argc - 1);`
 ///    opts.Parse(args, nArgs);
 ///
 ///    // Check for errors:
-///    for (const auto &err : opts.GetErrors()) { /* print errors ... */ }
+///    for (const auto &err : opts.GetErrors()) {
+///        // print errors ...
+///    }
 ///    if (!opts.GetErrors().empty()) return {};
 ///
 ///    // Convert the parsed options from string if necessary:
@@ -73,31 +97,10 @@
 /// interpret flags and arguments that are not separated by spaces. If prefix arg is used, the equal sign will *not*
 /// be considered as the key-value separator (`-Dfoo=bar` if `-D` is a prefix arg flag will be parsed as `"-D",
 /// "foo=bar"`). Note that this option only makes sense for flags with arguments.
-///
-/// \author Giacomo Parolini <giacomo.parolini@cern.ch>
-/// \date 2025-10-09
-
-#ifndef ROOT_OptParse
-#define ROOT_OptParse
-
-#include <algorithm>
-#include <cassert>
-#include <charconv>
-#include <cstring>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <optional>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <vector>
-
-namespace ROOT {
-
 class RCmdLineOpts {
 public:
+   static constexpr std::size_t kDefaultHelpWidth = 100;
+
    enum class EFlagTreatment {
       /// Will result to kGrouped if you don't define any short flag longer than 1 character, otherwise kSimple.
       kDefault,
@@ -157,7 +160,10 @@ private:
       std::string fHelp;
       // If >= 0, this flag is an alias of the RExpectedFlag at index fAlias.
       int fAlias = -1;
+      // Keeps track of the original index of this flag in `fExpectedFlags`.
+      int fOrigIdx = 0;
       bool fShort = false;
+      // A bitmask of EFlagOpt
       std::uint32_t fOpts = 0;
 
       std::string AsStr() const { return std::string(fShort ? "-" : "--") + fName; }
@@ -188,6 +194,8 @@ private:
 public:
    explicit RCmdLineOpts(RSettings settings = {}) : fSettings(settings) {}
 
+   const RSettings &GetSettings() const { return fSettings; }
+
    /// Returns all parsing errors
    const std::vector<std::string> &GetErrors() const { return fErrors; }
 
@@ -195,7 +203,8 @@ public:
    const std::vector<std::string> &GetArgs() const { return fArgs; }
 
    /// Retrieves all positional arguments alongside their original position in the given args array.
-   std::vector<std::pair<std::size_t, std::string>> GetArgsWithIndices() const {
+   std::vector<std::pair<std::size_t, std::string>> GetArgsWithIndices() const
+   {
       assert(fArgs.size() == fArgIndices.size());
       std::vector<std::pair<std::size_t, std::string>> res;
       res.reserve(fArgs.size());
@@ -230,6 +239,16 @@ public:
    /// \param type What kind of flag is this: with arguments or not
    /// \param help Help string for the flag
    /// \param flagOpts Bitmask of EFlagOpt for additional options
+   /// \throw std::invalid_argument if `aliases` is empty.
+   /// \throw std::invalid_argument if `flagOpts` and `type` are inconsistent (e.g. a Switch is given the opt
+   /// `kFlagPrefixArg`).
+   /// \throw std::invalid_argument if any flag in `aliases` does not start with `-` or is empty after the prefix.
+   /// \throw std::invalid_argument if any of the values in `aliases` was already added previously.
+   /// \throw std::invalid_argument if the same value appears multiple times in `aliases`.
+   /// \throw std::invalid_argument if any of the values in `aliases` have a common prefix with another flag which is
+   /// marked as `kFlagPrefixArg`.
+   /// \throw std::invalid_argument if the flag treatment was explicitly specified as kGrouped but a short flag is given
+   /// in `aliases` which is longer than one character.
    void AddFlag(std::initializer_list<std::string_view> aliases, EFlagType type = EFlagType::kSwitch,
                 std::string_view help = "", std::uint32_t flagOpts = 0)
    {
@@ -311,9 +330,10 @@ public:
          expected.fAlias = aliasIdx;
          expected.fShort = prefixLen == 1;
          expected.fOpts = flagOpts;
+         expected.fOrigIdx = static_cast<int>(nCurrentFlags + flagsToBeAdded.size());
          flagsToBeAdded.push_back(expected);
          if (aliasIdx < 0)
-            aliasIdx = nCurrentFlags + flagsToBeAdded.size() - 1;
+            aliasIdx = expected.fOrigIdx;
       }
 
       fExpectedFlags.insert(fExpectedFlags.end(), flagsToBeAdded.begin(), flagsToBeAdded.end());
@@ -321,7 +341,7 @@ public:
 
    /// If `name` refers to a previously-defined switch (i.e. a boolean flag), returns how many times
    /// the flag appeared (this will never be more than 1 unless the flag is allowed to appear multiple times).
-   /// \throws std::invalid_argument if the flag was undefined or defined as a flag with arguments
+   /// \throw std::invalid_argument if the flag was undefined or defined as a flag with arguments
    int GetSwitch(std::string_view name) const
    {
       const auto *exp = GetExpectedFlag(name);
@@ -342,7 +362,7 @@ public:
    }
 
    /// If `name` refers to a previously-defined non-switch flag, gets its value.
-   /// \throws std::invalid_argument if the flag was undefined or defined as a switch flag
+   /// Throws the same exceptions as GetFlagValues
    std::string_view GetFlagValue(std::string_view name) const
    {
       auto values = GetFlagValues(name);
@@ -351,7 +371,7 @@ public:
 
    /// If `name` refers to a previously-defined non-switch flag, gets its values.
    /// This will never return more than 1 value unless the flag is allowed to appear multiple times.
-   /// \throws std::invalid_argument if the flag was undefined or defined as a switch flag
+   /// \throw std::invalid_argument if the flag was undefined or defined as a switch flag
    std::vector<std::string_view> GetFlagValues(std::string_view name) const
    {
       const auto *exp = GetExpectedFlag(name);
@@ -372,11 +392,12 @@ public:
       return values;
    }
 
-   // Tries to retrieve the flag value as a type T.
-   // The only supported types are integral and floating point types.
-   // \return A value of type T if the flag is present and convertible
-   // \return nullopt if the flag is not there
-   // \throws std::invalid_argument if the flag is there but not convertible.
+   /// Tries to retrieve the flag value as a type T.
+   /// The only supported types are integral and floating point types.
+   /// \return A value of type T if the flag is present and convertible
+   /// \return nullopt if the flag is not there
+   /// \throw std::invalid_argument if the flag was undefined or defined as a switch flag.
+   /// \throw std::runtime_error if the flag is there but not convertible.
    template <typename T>
    std::optional<T> GetFlagValueAs(std::string_view name) const
    {
@@ -384,10 +405,11 @@ public:
       return values.empty() ? std::nullopt : std::make_optional(values[0]);
    }
 
-   // Tries to retrieve the flag values as a type T.
-   // The only supported types are integral and floating point types.
-   // \return An array of values of type T if the flag is present and all its values are convertible to T
-   // \throws std::invalid_argument if the flag has values but any of them are not convertible.
+   /// Tries to retrieve the flag values as a type T.
+   /// The only supported types are integral and floating point types.
+   /// \return An array of values of type T if the flag is present and all its values are convertible to T
+   /// \throw std::invalid_argument if the flag was undefined or defined as a switch flag.
+   /// \throw std::runtime_error if the flag has values but any of them is not convertible.
    template <typename T>
    std::vector<T> GetFlagValuesAs(std::string_view name) const
    {
@@ -412,22 +434,22 @@ public:
             else
                err << " as a floating point number.\n";
 
-            if (res.ec == std::errc::result_out_of_range)
-               throw std::out_of_range(err.str());
-            else
-               throw std::invalid_argument(err.str());
+            throw std::runtime_error(err.str());
          }
 #else
-         std::conditional_t<std::is_integral_v<T>, long long, long double> converted;
-         std::size_t unconvertedPos;
-         if constexpr (std::is_integral_v<T>) {
-            converted = std::stoll(std::string(val), &unconvertedPos);
-         } else {
-            converted = std::stold(std::string(val), &unconvertedPos);
+         std::conditional_t<std::is_integral_v<T>, long long, long double> converted = 0;
+         std::size_t unconvertedPos = 0;
+         try {
+            if constexpr (std::is_integral_v<T>) {
+               converted = std::stoll(std::string(val), &unconvertedPos);
+            } else {
+               converted = std::stold(std::string(val), &unconvertedPos);
+            }
+         } catch (...) {
+            unconvertedPos = 0;
          }
 
-         const bool isOor = converted > std::numeric_limits<T>::max();
-         if (unconvertedPos != val.size() || isOor) {
+         if (unconvertedPos != val.size() || converted > std::numeric_limits<T>::max()) {
             std::stringstream err;
             err << "Failed to parse flag `" << name << "` with value `" << val << "`";
             if constexpr (std::is_integral_v<T>)
@@ -435,10 +457,7 @@ public:
             else
                err << " as a floating point number.\n";
 
-            if (isOor)
-               throw std::out_of_range(err.str());
-            else
-               throw std::invalid_argument(err.str());
+            throw std::runtime_error(err.str());
          }
 
          values.push_back(converted);
@@ -447,6 +466,7 @@ public:
       return values;
    }
 
+   /// Parses the given arguments, allowing for their retrieval via GetSwitch, GetFlagValue, etc.
    void Parse(const char *const *const args, std::size_t nArgs)
    {
       bool forcePositional = false;
@@ -634,6 +654,185 @@ public:
    /// This will typically be empty, unless the RCmdLineOpts was created with `fIgnoreUnknownFlags == true`, in which
    /// case this will contain all skipped unknown flags.
    const std::vector<std::size_t> &GetUnprocessedArgsIndices() const { return fUnprocessedArgsIndices; }
+
+   struct RMakeHelpOptions {
+      /// This string will be appended to the "usage" line, after the flags short description.
+      std::string_view fPositionalArgs;
+      /// This string will be appended after the "usage" line and before the flags description, only in MakeLongHelp.
+      std::string_view fDescription;
+      /// If non-null, this will be used to both hint at the desired width in columns of the output text (0 means
+      /// "use the default") and to retrieve the actual max line width used.
+      std::size_t *fMaxLineWidth = nullptr;
+      /// If true, the string passed to `fDescription` will be wrapped to approximately `*fMaxLineWidth` (see
+      /// MakeShortHelp). Disable wrapping if your description already contains newlines which you want to preserve.
+      bool fWrapDescription = true;
+
+      RMakeHelpOptions() {}
+   };
+
+   /// Generates a short usage string for the program. `programName` should, in most cases, be equal to `argv[0]`.
+   /// The string does NOT contain the flags' description but only their name and whether they need an argument or not.
+   /// For flags with multiple aliases, only the first short alias alphabetically will be shown, or the first
+   /// non-short one alphabetically if no short flag was defined.
+   /// If `options.fPositionalArgs` is given, it will be appended to the short help message (since this class doesn't
+   /// know the semantics of positional arguments it's up to the library user to provide this information). If
+   /// `options.fMaxLineWidth` is provided, it will be used as the tentative max width of the output (which may be
+   /// larger than that in case a line cannot be wrapped exactly due to e.g. too-long-named flags) and it will be
+   /// overwritten with the actual length of the longest line in the output string. If the value of `maxLineWidth` is 0,
+   /// the default line width will be used (but the variable will contain the actual line width when the function
+   /// returns).
+   std::string MakeShortHelp(std::string_view programName, const RMakeHelpOptions &options = {}) const
+   {
+      std::string res;
+      std::string curLine = "usage: " + std::string(programName);
+      const std::size_t wrapBeginIdx = curLine.size() + 1;
+      const std::size_t lineWidthToUse =
+         !options.fMaxLineWidth || *options.fMaxLineWidth == 0 ? kDefaultHelpWidth : *options.fMaxLineWidth;
+      std::size_t wrapEndIdx = std::max<std::size_t>(wrapBeginIdx + 10, lineWidthToUse);
+
+      auto expectedFlags = fExpectedFlags;
+      std::sort(expectedFlags.begin(), expectedFlags.end(),
+                [](const auto &a, const auto &b) { return a.fName < b.fName; });
+      for (int i = 0; i < (int)expectedFlags.size(); ++i) {
+         const auto &expected = expectedFlags[i];
+         // print only the first alias encountered for each flag
+         if (expected.fAlias >= 0)
+            continue;
+
+         std::string toAppend = " [" + expected.AsStr();
+         if (expected.fFlagType == EFlagType::kWithArg) {
+            auto arg = expected.fName;
+            std::transform(arg.begin(), arg.end(), arg.begin(), ::toupper);
+            if (expected.fOpts & kFlagPrefixArg)
+               toAppend += "<" + arg + ">";
+            else
+               toAppend += ' ' + arg;
+         } else if (expected.fShort && (expected.fOpts & kFlagAllowMultiple)) {
+            toAppend += "(" + expected.fName + "..)";
+         }
+         toAppend += ']';
+
+         if (curLine.size() + toAppend.size() > wrapEndIdx) {
+            res += curLine + '\n';
+            curLine.clear();
+            // NOTE: wrapBeginIdx - 1 because toAppend always starts with a space which we want to count
+            // as part of the wrapBegin.
+            curLine.resize(wrapBeginIdx - 1, ' ');
+            // If toAppend is already longer than the allowed line size, expand the line size to accomodate.
+            wrapEndIdx = std::max(toAppend.size() + wrapBeginIdx, wrapEndIdx);
+         }
+         curLine += toAppend;
+      }
+      res += curLine;
+      if (!options.fPositionalArgs.empty())
+         res +=
+            ' ' + ROOT::WrapString(options.fPositionalArgs, wrapEndIdx, wrapBeginIdx, wrapEndIdx - curLine.size() - 1);
+      if (options.fMaxLineWidth)
+         *options.fMaxLineWidth = wrapEndIdx;
+
+      return res;
+   }
+
+   /// Generates a long usage help for the program.
+   /// The output string includes the output of MakeShortHelp followed by `description` and by the complete list of
+   /// flags in alphabetic order, each paired with its description.
+   /// See MakeShortHelp for the meaning of `maxLineWidth`.
+   std::string MakeLongHelp(std::string_view programName, const RMakeHelpOptions &options = {}) const
+   {
+      std::size_t wrapEndIdx = options.fMaxLineWidth ? *options.fMaxLineWidth : 0;
+      auto opts = options;
+      opts.fMaxLineWidth = &wrapEndIdx;
+      std::string res = MakeShortHelp(programName, opts);
+      if (options.fMaxLineWidth)
+         *options.fMaxLineWidth = wrapEndIdx;
+
+      if (!options.fDescription.empty())
+         res += "\n\n";
+
+      if (options.fWrapDescription)
+         res += ROOT::WrapString(options.fDescription, wrapEndIdx) + "\n\n";
+      else
+         res += std::string(options.fDescription) + "\n\n";
+
+      if (fExpectedFlags.empty())
+         return res;
+
+      // Stores the width of line relative to expectedFlags[i], including all its aliases.
+      // All aliases flags have their width added only to the "original" flag, so their index stores 0.
+      std::vector<int> colWidths;
+      colWidths.resize(fExpectedFlags.size());
+      for (auto i = 0u; i < fExpectedFlags.size(); ++i) {
+         const auto &expected = fExpectedFlags[i];
+         // For every flag, the non-alias one comes first
+         if (expected.fAlias < 0)
+            colWidths[i] = expected.AsStr().size();
+         else
+            colWidths[expected.fAlias] += expected.AsStr().size() + 2; // +2 for the ", "
+      }
+      // +3 for the 2 leading spaces and 1 trailing space (see below).
+      const auto firstColWidth = *std::max_element(colWidths.begin(), colWidths.end()) + 3;
+      const auto secondColWidth = std::max<int>(20, static_cast<int>(wrapEndIdx) - firstColWidth);
+
+      auto expectedFlags = fExpectedFlags;
+      // Outer sort by short vs non-short and inner sort alphabetically.
+      std::sort(expectedFlags.begin(), expectedFlags.end(), [](const auto &a, const auto &b) {
+         if (a.fShort != b.fShort)
+            return a.fShort;
+         return a.fName < b.fName;
+      });
+      // The sort screws up the `fAlias` indices inside the sorted vector, so we need to patch them up.
+      // We use a naive quadratic approach for that, which should be ok for this cold function (usually fExpectedFlags
+      // is very small anyway).
+      for (int sortedIdx = 0; sortedIdx < (int)expectedFlags.size(); ++sortedIdx) {
+         auto &sortedExpected = expectedFlags[sortedIdx];
+         if (sortedExpected.fAlias < 0 || sortedExpected.fOrigIdx < 0)
+            continue;
+
+         // Find the new position of the flag referred to by `sortedExpected`.
+         for (int sortedAliasIdx = 0; sortedAliasIdx < (int)expectedFlags.size(); ++sortedAliasIdx) {
+            auto &sortedAlias = expectedFlags[sortedAliasIdx];
+            if (sortedAlias.fOrigIdx == sortedExpected.fAlias) {
+               if (sortedAliasIdx > sortedIdx) {
+                  // Alias flags are always supposed to come after the one they refer to.
+                  // If the sort made this untrue, fix it by swapping the alias and the non-alias.
+                  sortedAlias.fAlias = sortedIdx;
+                  // Mark this OrigIdx as negative to signify we already treated this flag and we should skip it
+                  // in the outer `for`.
+                  sortedAlias.fOrigIdx = -1;
+                  sortedExpected.fAlias = -1;
+               } else {
+                  // If they're still ordered properly, just update the index.
+                  sortedExpected.fAlias = sortedAliasIdx;
+               }
+               break;
+            }
+         }
+      }
+
+      for (int i = 0; i < (int)expectedFlags.size(); ++i) {
+         const auto &expected = expectedFlags[i];
+         // print only the first alias encountered for each flag
+         if (expected.fAlias >= 0)
+            continue;
+
+         auto line = "  " + expected.AsStr();
+         // Collect all aliases together in the same line
+         for (std::size_t j = i + 1; j < expectedFlags.size(); ++j) {
+            const auto &alias = expectedFlags[j];
+            if (alias.fAlias == i)
+               line += ", " + alias.AsStr();
+         }
+         // fill the rest of the column with spaces
+         line.resize(firstColWidth, ' ');
+
+         // now do the second column
+         line += ROOT::WrapString(expected.fHelp, firstColWidth + secondColWidth, firstColWidth);
+
+         res += line + '\n';
+      }
+
+      return res;
+   }
 };
 
 } // namespace ROOT

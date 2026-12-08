@@ -23,8 +23,11 @@
 #include <ROOT/RNTupleSerialize.hxx>
 #include <ROOT/RNTupleWriteOptions.hxx>
 #include <ROOT/RNTupleTypes.hxx>
+#include <ROOT/RNTupleUtils.hxx>
 #include <ROOT/RPage.hxx>
+#include <ROOT/RPageAllocator.hxx>
 #include <ROOT/RPagePool.hxx>
+#include <ROOT/RSealedPage.hxx>
 #include <ROOT/RSpan.hxx>
 #include <string_view>
 
@@ -49,154 +52,9 @@ class RNTupleModel;
 
 namespace Internal {
 
-class RPageAllocator;
 class RColumn;
+class RWriteColumn;
 struct RNTupleModelChangeset;
-
-enum class EPageStorageType {
-   kSink,
-   kSource,
-};
-
-// clang-format off
-/**
-\class ROOT::Internal::RPageStorage
-\ingroup NTuple
-\brief Common functionality of an ntuple storage for both reading and writing
-
-The RPageStore provides access to a storage container that keeps the bits of pages and clusters comprising
-an ntuple.  Concrete implementations can use a TFile, a raw file, an object store, and so on.
-*/
-// clang-format on
-class RPageStorage {
-public:
-   /// The page checksum is a 64bit xxhash3
-   static constexpr std::size_t kNBytesPageChecksum = sizeof(std::uint64_t);
-
-   /// The interface of a task scheduler to schedule page (de)compression tasks
-   class RTaskScheduler {
-   public:
-      virtual ~RTaskScheduler() = default;
-      /// Take a callable that represents a task
-      virtual void AddTask(const std::function<void(void)> &taskFunc) = 0;
-      /// Blocks until all scheduled tasks finished
-      virtual void Wait() = 0;
-   };
-
-   /// A sealed page contains the bytes of a page as written to storage (packed & compressed).  It is used
-   /// as an input to UnsealPages() as well as to transfer pages between different storage media.
-   /// RSealedPage does _not_ own the buffer it is pointing to in order to not interfere with the memory management
-   /// of concrete page sink and page source implementations.
-   struct RSealedPage {
-   private:
-      const void *fBuffer = nullptr;
-      std::size_t fBufferSize = 0; ///< Size of the page payload and the trailing checksum (if available)
-      std::uint32_t fNElements = 0;
-      bool fHasChecksum = false; ///< If set, the last 8 bytes of the buffer are the xxhash of the rest of the buffer
-
-   public:
-      RSealedPage() = default;
-      RSealedPage(const void *buffer, std::size_t bufferSize, std::uint32_t nElements, bool hasChecksum = false)
-         : fBuffer(buffer), fBufferSize(bufferSize), fNElements(nElements), fHasChecksum(hasChecksum)
-      {
-      }
-      RSealedPage(const RSealedPage &other) = default;
-      RSealedPage &operator=(const RSealedPage &other) = default;
-      RSealedPage(RSealedPage &&other) = default;
-      RSealedPage &operator=(RSealedPage &&other) = default;
-
-      const void *GetBuffer() const { return fBuffer; }
-      void SetBuffer(const void *buffer) { fBuffer = buffer; }
-
-      std::size_t GetDataSize() const
-      {
-         assert(fBufferSize >= fHasChecksum * kNBytesPageChecksum);
-         return fBufferSize - fHasChecksum * kNBytesPageChecksum;
-      }
-      std::size_t GetBufferSize() const { return fBufferSize; }
-      void SetBufferSize(std::size_t bufferSize) { fBufferSize = bufferSize; }
-
-      std::uint32_t GetNElements() const { return fNElements; }
-      void SetNElements(std::uint32_t nElements) { fNElements = nElements; }
-
-      bool GetHasChecksum() const { return fHasChecksum; }
-      void SetHasChecksum(bool hasChecksum) { fHasChecksum = hasChecksum; }
-
-      void ChecksumIfEnabled();
-      RResult<void> VerifyChecksumIfEnabled() const;
-      /// Returns a failure if the sealed page has no checksum
-      RResult<std::uint64_t> GetChecksum() const;
-   };
-
-   using SealedPageSequence_t = std::deque<RSealedPage>;
-   /// A range of sealed pages referring to the same column that can be used for vector commit
-   struct RSealedPageGroup {
-      ROOT::DescriptorId_t fPhysicalColumnId;
-      SealedPageSequence_t::const_iterator fFirst;
-      SealedPageSequence_t::const_iterator fLast;
-
-      RSealedPageGroup() = default;
-      RSealedPageGroup(ROOT::DescriptorId_t d, const SealedPageSequence_t::const_iterator &b,
-                       const SealedPageSequence_t::const_iterator &e)
-         : fPhysicalColumnId(d), fFirst(b), fLast(e)
-      {
-      }
-   };
-
-protected:
-   ROOT::Experimental::Detail::RNTupleMetrics fMetrics;
-
-   /// For the time being, we will use the heap allocator for all sources and sinks. This may change in the future.
-   std::unique_ptr<ROOT::Internal::RPageAllocator> fPageAllocator;
-
-   std::string fNTupleName;
-   RTaskScheduler *fTaskScheduler = nullptr;
-   void WaitForAllTasks()
-   {
-      if (!fTaskScheduler)
-         return;
-      fTaskScheduler->Wait();
-   }
-
-public:
-   explicit RPageStorage(std::string_view name);
-   RPageStorage(const RPageStorage &other) = delete;
-   RPageStorage &operator=(const RPageStorage &other) = delete;
-   RPageStorage(RPageStorage &&other) = default;
-   RPageStorage &operator=(RPageStorage &&other) = default;
-   virtual ~RPageStorage();
-
-   /// Whether the concrete implementation is a sink or a source
-   virtual EPageStorageType GetType() = 0;
-
-   struct RColumnHandle {
-      ROOT::DescriptorId_t fPhysicalId = ROOT::kInvalidDescriptorId;
-      ROOT::Internal::RColumn *fColumn = nullptr;
-
-      /// Returns true for a valid column handle; fColumn and fPhysicalId should always either both
-      /// be valid or both be invalid.
-      explicit operator bool() const { return fPhysicalId != ROOT::kInvalidDescriptorId && fColumn; }
-   };
-   /// The column handle identifies a column with the current open page storage
-   using ColumnHandle_t = RColumnHandle;
-
-   /// Register a new column.  When reading, the column must exist in the ntuple on disk corresponding to the metadata.
-   /// When writing, every column can only be attached once.
-   virtual ColumnHandle_t AddColumn(ROOT::DescriptorId_t fieldId, ROOT::Internal::RColumn &column) = 0;
-   /// Unregisters a column.  A page source decreases the reference counter for the corresponding active column.
-   /// For a page sink, dropping columns is currently a no-op.
-   virtual void DropColumn(ColumnHandle_t columnHandle) = 0;
-   ROOT::DescriptorId_t GetColumnId(ColumnHandle_t columnHandle) const { return columnHandle.fPhysicalId; }
-
-   /// Returns the default metrics object.  Subclasses might alternatively provide their own metrics object by
-   /// overriding this.
-   virtual ROOT::Experimental::Detail::RNTupleMetrics &GetMetrics() { return fMetrics; }
-
-   /// Returns the NTuple name.
-   const std::string &GetNTupleName() const { return fNTupleName; }
-
-   void SetTaskScheduler(RTaskScheduler *taskScheduler) { fTaskScheduler = taskScheduler; }
-}; // class RPageStorage
 
 // clang-format off
 /**
@@ -211,7 +69,7 @@ It will flush (and shrink) large pages of other columns on the attempt to expand
 class RWritePageMemoryManager {
 private:
    struct RColumnInfo {
-      ROOT::Internal::RColumn *fColumn = nullptr;
+      ROOT::Internal::RWriteColumn *fColumn = nullptr;
       std::size_t fCurrentPageSize = 0;
       std::size_t fInitialPageSize = 0;
 
@@ -237,7 +95,7 @@ public:
    /// Try to register the new write page size for the given column. Flush large columns to make space, if necessary.
    /// If not enough space is available after all (sum of write pages would be larger than fMaxAllocatedBytes),
    /// return false.
-   bool TryUpdate(ROOT::Internal::RColumn &column, std::size_t newWritePageSize);
+   bool TryUpdate(ROOT::Internal::RWriteColumn &column, std::size_t newWritePageSize);
 };
 
 // clang-format off
@@ -254,28 +112,23 @@ An object of this class may either be a wrapper (for example a RPageSinkBuf) or 
 inheriting from RPagePersistentSink.
 */
 // clang-format on
-class RPageSink : public RPageStorage {
+class RPageSink {
 public:
    using Callback_t = std::function<void(RPageSink &)>;
 
-   /// Cluster that was staged, but not yet logically appended to the RNTuple
-   struct RStagedCluster {
-      std::uint64_t fNBytesWritten = 0;
-      ROOT::NTupleSize_t fNEntries = 0;
+private:
+   std::string fNTupleName;
+   /// May contain a derived class of RNTupleWriteOptions
+   std::unique_ptr<ROOT::RNTupleWriteOptions> fOptions;
+   /// Used in ReservePage to maintain the page buffer budget
+   RWritePageMemoryManager fWritePageMemoryManager;
 
-      struct RColumnInfo {
-         ROOT::RClusterDescriptor::RPageRange fPageRange;
-         ROOT::NTupleSize_t fNElements = ROOT::kInvalidNTupleIndex;
-         std::uint32_t fCompressionSettings;
-         bool fIsSuppressed = false;
-      };
-
-      std::vector<RColumnInfo> fColumnInfos;
-   };
+   std::vector<Callback_t> fOnDatasetCommitCallbacks;
+   std::vector<unsigned char> fSealPageBuffer; ///< Used as destination buffer in the simple SealPage overload
 
 protected:
-   std::unique_ptr<ROOT::RNTupleWriteOptions> fOptions;
-
+   ROOT::Experimental::Detail::RNTupleMetrics fMetrics;
+   RPageAllocatorHeap fPageAllocator;
    /// Flag if sink was initialized
    bool fIsInitialized = false;
 
@@ -285,51 +138,24 @@ protected:
    /// the buffer pointed to by the RSealedPage should never be freed.
    RSealedPage SealPage(const ROOT::Internal::RPage &page, const ROOT::Internal::RColumnElementBase &element);
 
-private:
-   std::vector<Callback_t> fOnDatasetCommitCallbacks;
-   std::vector<unsigned char> fSealPageBuffer; ///< Used as destination buffer in the simple SealPage overload
-
-   /// Used in ReservePage to maintain the page buffer budget
-   RWritePageMemoryManager fWritePageMemoryManager;
-
-public:
-   RPageSink(std::string_view ntupleName, const ROOT::RNTupleWriteOptions &options);
-
-   RPageSink(const RPageSink &) = delete;
-   RPageSink &operator=(const RPageSink &) = delete;
-   RPageSink(RPageSink &&) = default;
-   RPageSink &operator=(RPageSink &&) = default;
-   ~RPageSink() override;
-
-   EPageStorageType GetType() final { return EPageStorageType::kSink; }
-   /// Returns the sink's write options.
-   const ROOT::RNTupleWriteOptions &GetWriteOptions() const { return *fOptions; }
-
-   void DropColumn(ColumnHandle_t /*columnHandle*/) final {}
-
-   bool IsInitialized() const { return fIsInitialized; }
-
-   /// Return the RNTupleDescriptor being constructed.
-   virtual const ROOT::RNTupleDescriptor &GetDescriptor() const = 0;
-
-   virtual ROOT::NTupleSize_t GetNEntries() const = 0;
-
-   /// Physically creates the storage container to hold the ntuple (e.g., a keys a TFile or an S3 bucket)
-   /// Init() associates column handles to the columns referenced by the model
-   void Init(RNTupleModel &model)
-   {
-      if (fIsInitialized) {
-         throw RException(R__FAIL("already initialized"));
-      }
-      InitImpl(model);
-      fIsInitialized = true;
-   }
-
-protected:
    virtual void InitImpl(RNTupleModel &model) = 0;
    virtual RNTupleLink CommitDatasetImpl() = 0;
 
 public:
+   /// Cluster that was staged, but not yet logically appended to the RNTuple
+   struct RStagedCluster {
+      struct RColumnInfo {
+         ROOT::RClusterDescriptor::RPageRange fPageRange;
+         ROOT::NTupleSize_t fNElements = ROOT::kInvalidNTupleIndex;
+         std::uint32_t fCompressionSettings;
+         bool fIsSuppressed = false;
+      };
+
+      std::uint64_t fNBytesWritten = 0;
+      ROOT::NTupleSize_t fNEntries = 0;
+      std::vector<RColumnInfo> fColumnInfos;
+   }; // struct RStagedCluster
+
    /// Parameters for the SealPage() method
    struct RSealPageConfig {
       const ROOT::Internal::RPage *fPage = nullptr; ///< Input page to be sealed
@@ -344,10 +170,65 @@ public:
       bool fAllowAlias = false;
       /// Location for sealed output. The memory buffer has to be large enough.
       void *fBuffer = nullptr;
-   };
+   }; // struct RSealPageConfig
+
+   /// An RAII wrapper used to synchronize a page sink. See GetSinkGuard().
+   class RSinkGuard {
+      std::mutex *fLock;
+
+   public:
+      explicit RSinkGuard(std::mutex *lock) : fLock(lock)
+      {
+         if (fLock != nullptr) {
+            fLock->lock();
+         }
+      }
+      RSinkGuard(const RSinkGuard &) = delete;
+      RSinkGuard &operator=(const RSinkGuard &) = delete;
+      RSinkGuard(RSinkGuard &&) = delete;
+      RSinkGuard &operator=(RSinkGuard &&) = delete;
+      ~RSinkGuard()
+      {
+         if (fLock != nullptr) {
+            fLock->unlock();
+         }
+      }
+   }; // class RPageSinkGuard
+
+   RPageSink(std::string_view ntupleName, const ROOT::RNTupleWriteOptions &options);
+
+   RPageSink(const RPageSink &) = delete;
+   RPageSink &operator=(const RPageSink &) = delete;
+   RPageSink(RPageSink &&) = default;
+   RPageSink &operator=(RPageSink &&) = default;
+   virtual ~RPageSink();
+
+   const std::string &GetNTupleName() const { return fNTupleName; }
+   const ROOT::RNTupleWriteOptions &GetWriteOptions() const { return *fOptions; }
+   bool IsInitialized() const { return fIsInitialized; }
+   ROOT::Experimental::Detail::RNTupleMetrics &GetMetrics() { return fMetrics; }
+   /// Return the RNTupleDescriptor being constructed.
+   virtual const ROOT::RNTupleDescriptor &GetDescriptor() const = 0;
+
+   // Used in the buffered sink for parallel page compression
+   virtual void SetTaskScheduler(RNTupleTaskScheduler *) {}
+
+   /// Physically creates the storage container to hold the ntuple (e.g., a keys a TFile or an S3 bucket)
+   /// Init() associates column handles to the columns referenced by the model
+   void Init(RNTupleModel &model)
+   {
+      if (fIsInitialized) {
+         throw RException(R__FAIL("already initialized"));
+      }
+      InitImpl(model);
+      fIsInitialized = true;
+   }
 
    /// Seal a page using the provided info.
    static RSealedPage SealPage(const RSealPageConfig &config);
+
+   /// Add a column belonging to a certain field to the descriptor and return its on-disk ID
+   virtual DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column) = 0;
 
    /// Incorporate incremental changes to the model into the ntuple descriptor. This happens, e.g. if new fields were
    /// added after the initial call to `RPageSink::Init(RNTupleModel &)`.
@@ -361,14 +242,14 @@ public:
 
    /// Commits a suppressed column for the current cluster. Can be called anytime before CommitCluster().
    /// For any given column and cluster, there must be no calls to both CommitSuppressedColumn() and page commits.
-   virtual void CommitSuppressedColumn(ColumnHandle_t columnHandle) = 0;
+   virtual void CommitSuppressedColumn(DescriptorId_t physicalColumnId) = 0;
    /// Write a page to the storage. The column must have been added before.
-   virtual void CommitPage(ColumnHandle_t columnHandle, const ROOT::Internal::RPage &page) = 0;
-   /// Write a preprocessed page to storage. The column must have been added before.
    virtual void
-   CommitSealedPage(ROOT::DescriptorId_t physicalColumnId, const RPageStorage::RSealedPage &sealedPage) = 0;
+   CommitPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem, const ROOT::Internal::RPage &page) = 0;
+   /// Write a preprocessed page to storage. The column must have been added before.
+   virtual void CommitSealedPage(ROOT::DescriptorId_t physicalColumnId, const RSealedPage &sealedPage) = 0;
    /// Write a vector of preprocessed pages to storage. The corresponding columns must have been added before.
-   virtual void CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup> ranges) = 0;
+   virtual void CommitSealedPageV(std::span<RSealedPageGroup> ranges) = 0;
    /// Stage the current cluster and create a new one for the following data.
    /// Returns the object that must be passed to CommitStagedClusters to logically append the staged cluster to the
    /// ntuple descriptor.
@@ -406,30 +287,7 @@ public:
 
    /// Get a new, empty page for the given column that can be filled with up to nElements;
    /// nElements must be larger than zero.
-   virtual ROOT::Internal::RPage ReservePage(ColumnHandle_t columnHandle, std::size_t nElements);
-
-   /// An RAII wrapper used to synchronize a page sink. See GetSinkGuard().
-   class RSinkGuard {
-      std::mutex *fLock;
-
-   public:
-      explicit RSinkGuard(std::mutex *lock) : fLock(lock)
-      {
-         if (fLock != nullptr) {
-            fLock->lock();
-         }
-      }
-      RSinkGuard(const RSinkGuard &) = delete;
-      RSinkGuard &operator=(const RSinkGuard &) = delete;
-      RSinkGuard(RSinkGuard &&) = delete;
-      RSinkGuard &operator=(RSinkGuard &&) = delete;
-      ~RSinkGuard()
-      {
-         if (fLock != nullptr) {
-            fLock->unlock();
-         }
-      }
-   };
+   virtual ROOT::Internal::RPage ReservePage(RWriteColumn &column, std::size_t nElements);
 
    virtual RSinkGuard GetSinkGuard()
    {
@@ -492,13 +350,11 @@ protected:
    };
    std::unique_ptr<RCounters> fCounters;
 
-   virtual void InitImpl(unsigned char *serializedHeader, std::uint32_t length) = 0;
-
    /// Updates the descriptor and calls InitImpl() that handles the backend-specific details (file, DAOS, etc.)
    void InitImpl(RNTupleModel &model) final;
 
    virtual RNTupleLocator
-   CommitSealedPageImpl(ROOT::DescriptorId_t physicalColumnId, const RPageStorage::RSealedPage &sealedPage) = 0;
+   CommitSealedPageImpl(ROOT::DescriptorId_t physicalColumnId, const RSealedPage &sealedPage) = 0;
    /// Vector commit of preprocessed pages. The `ranges` array specifies a range of sealed pages to be
    /// committed for each column.  The returned vector contains, in order, the RNTupleLocator for each
    /// page on each range in `ranges`, i.e. the first N entries refer to the N pages in `ranges[0]`,
@@ -508,9 +364,11 @@ protected:
    /// The default is to call `CommitSealedPageImpl` for each page; derived classes may provide an
    /// optimized implementation though.
    virtual std::vector<RNTupleLocator>
-   CommitSealedPageVImpl(std::span<RPageStorage::RSealedPageGroup> ranges, const std::vector<bool> &mask);
+   CommitSealedPageVImpl(std::span<RSealedPageGroup> ranges, const std::vector<bool> &mask);
    /// Returns the number of bytes written to storage (excluding metadata)
    virtual std::uint64_t StageClusterImpl() = 0;
+
+   virtual void CommitHeaderImpl(const unsigned char *serializedHeader, std::uint32_t length) = 0;
    /// Returns the locator of the page list envelope of the given buffer that contains the serialized page list.
    /// Typically, the implementation takes care of compressing and writing the provided buffer.
    virtual RNTupleLocator CommitClusterGroupImpl(unsigned char *serializedPageList, std::uint32_t length) = 0;
@@ -540,11 +398,11 @@ public:
    static std::unique_ptr<RPageSink> Create(std::string_view ntupleName, std::string_view location,
                                             const ROOT::RNTupleWriteOptions &options = ROOT::RNTupleWriteOptions());
 
-   ColumnHandle_t AddColumn(ROOT::DescriptorId_t fieldId, ROOT::Internal::RColumn &column) final;
+   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column) final;
 
    const ROOT::RNTupleDescriptor &GetDescriptor() const final { return fDescriptorBuilder.GetDescriptor(); }
 
-   ROOT::NTupleSize_t GetNEntries() const final { return fPrevClusterNEntries; }
+   ROOT::NTupleSize_t GetNCommittedEntries() const { return fPrevClusterNEntries; }
 
    void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry) override;
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &extraTypeInfo) final;
@@ -575,10 +433,11 @@ public:
    void AddAliasColumn(const ROOT::RNTupleDescriptor &desc, const ROOT::RFieldDescriptor &field,
                        ROOT::DescriptorId_t physicalId);
 
-   void CommitSuppressedColumn(ColumnHandle_t columnHandle) final;
-   void CommitPage(ColumnHandle_t columnHandle, const ROOT::Internal::RPage &page) final;
-   void CommitSealedPage(ROOT::DescriptorId_t physicalColumnId, const RPageStorage::RSealedPage &sealedPage) final;
-   void CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup> ranges) final;
+   void CommitSuppressedColumn(DescriptorId_t physicalColumnId) final;
+   void
+   CommitPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem, const ROOT::Internal::RPage &page) final;
+   void CommitSealedPage(ROOT::DescriptorId_t physicalColumnId, const RSealedPage &sealedPage) final;
+   void CommitSealedPageV(std::span<RSealedPageGroup> ranges) final;
    RStagedCluster StageCluster(ROOT::NTupleSize_t nNewEntries) final;
    void CommitStagedClusters(std::span<RStagedCluster> clusters) final;
    void CommitClusterGroup() final;
@@ -596,13 +455,14 @@ corresponding physical columns. Pages from the columns of interest can then be m
 The page source also gives access to the ntuple's metadata.
 */
 // clang-format on
-class RPageSource : public RPageStorage {
+class RPageSource {
    // Decompress pages smaller than 4kB directly in the main thread, not in a TBB thread
    static constexpr std::size_t kInlineDecompressionThreshold = 4096;
 
    /// Summarizes meta-data necessary to load a certain page. Used by LoadPageFromSummary().
    struct RPageSummary {
-      ROOT::DescriptorId_t fClusterId = 0;
+      ROOT::DescriptorId_t fPhysicalColumnId = ROOT::kInvalidDescriptorId;
+      ROOT::DescriptorId_t fClusterId = ROOT::kInvalidDescriptorId;
       /// The first element number of the page's column in the given cluster
       std::uint64_t fColumnOffset = 0;
       /// Location of the page on disk
@@ -717,7 +577,8 @@ public:
       RAnyDescriptorGuard(const RAnyDescriptorGuard &) = delete;
       RAnyDescriptorGuard &operator=(const RAnyDescriptorGuard &) = delete;
       RAnyDescriptorGuard(RAnyDescriptorGuard &&) = default;
-      RAnyDescriptorGuard &operator=(RAnyDescriptorGuard &&) = default;
+      // The descriptor guards are subject to removal, thus silence the clang-tidy warning for the next line for now
+      RAnyDescriptorGuard &operator=(RAnyDescriptorGuard &&) = default; // NOLINT(bugprone-exception-escape)
       ~RAnyDescriptorGuard() = default;
 
       const ROOT::RNTupleDescriptor &GetConstRef() const
@@ -773,12 +634,14 @@ private:
       }
    };
 
+   RPageAllocatorHeap fPageAllocator;
    ROOT::RNTupleDescriptor fDescriptor;
    mutable std::shared_mutex fDescriptorLock;
    REntryRange fEntryRange;                  ///< Used by the cluster pool to prevent reading beyond the given range
    bool fHasStructure = false;               ///< Set to true once `LoadStructure()` is called
    bool fIsAttached = false;                 ///< Set to true once `Attach()` is called
    bool fHasStreamerInfosRegistered = false; ///< Set to true when RegisterStreamerInfos() is called.
+   RNTupleTaskScheduler *fTaskScheduler = nullptr; ///< For parallel page decompression
 
    /// The interpretation of page lists, set in Attach()
    Internal::RNTupleSerializer::EDescriptorDeserializeMode fDeserializationMode =
@@ -810,8 +673,8 @@ private:
    /// previous clusters are evicted from the page pool. Pinned clusters won't be evicted.
    std::map<ROOT::NTupleSize_t, ROOT::DescriptorId_t> fPreloadedClusters;
 
-   /// Pinned clusters and their $2 * (cluster bunch size) - 1$ successors will not be evicted from the cluster pool.
-   /// Pages of pinned clusters won't be evicted from the page pool.
+   /// Pinned clusters and their \f$2 * (cluster bunch size) - 1\f$ successors will not be evicted from the cluster
+   /// pool. Pages of pinned clusters won't be evicted from the page pool.
    std::unordered_set<ROOT::DescriptorId_t> fPinnedClusters;
    /// Reference counted map of pinned cluster groups. This map is edited by PinCluster() and UnpinCluster()
    /// and stores the number of pinned clusters in a certain cluster group. We use a map because we iterate the sorted
@@ -838,11 +701,11 @@ private:
    // No-op if the cluster details are already present.
    void LoadPageList(DescriptorId_t clusterGroupId, const RExclDescriptorGuard &exclGuard);
    // Common treatment of zero pages in LoadPageFromSummary()
-   ROOT::Internal::RPageRef LoadZeroPage(ColumnHandle_t columnHandle, const RPageSummary &pageSummary);
+   ROOT::Internal::RPageRef LoadZeroPage(const RPageSummary &pageSummary, const RColumnElementBase &elem);
    // Once the page is found to be missing in the page cache and all information about the page is collected,
    // either using a global or a local element index, perform the common page loading tasks using the page summary.
    // This includes zero page handling and prefetching the corresponding cluster.
-   ROOT::Internal::RPageRef LoadPageFromSummary(ColumnHandle_t columnHandle, const RPageSummary &pageSummary);
+   ROOT::Internal::RPageRef LoadPageFromSummary(const RPageSummary &pageSummary, const RColumnElementBase &elem);
 
 protected:
    /// Holds the uncompressed header and footer
@@ -880,10 +743,12 @@ protected:
       ROOT::Experimental::Detail::RNTupleCalcPerf &fCompressionRatio;
    };
 
+   std::string fNTupleName; ///< Initially empty if the page source is created from an anchor
    std::unique_ptr<RCounters> fCounters;
    RStructureBuffer fStructureBuffer; ///< Populated by LoadStructureImpl(), reset at the end of Attach()
 
    ROOT::RNTupleReadOptions fOptions;
+   ROOT::Experimental::Detail::RNTupleMetrics fMetrics;
 
    /// Fills fStructureBuffer with the compressed header and footer
    virtual void LoadStructureImpl() = 0;
@@ -929,7 +794,7 @@ public:
    RPageSource &operator=(const RPageSource &) = delete;
    RPageSource(RPageSource &&) = delete;
    RPageSource &operator=(RPageSource &&) = delete;
-   ~RPageSource() override;
+   virtual ~RPageSource();
    /// Guess the concrete derived page source from the file name (location)
    static std::unique_ptr<RPageSource> Create(std::string_view ntupleName, std::string_view location,
                                               const ROOT::RNTupleReadOptions &options = ROOT::RNTupleReadOptions());
@@ -945,8 +810,11 @@ public:
                                                     const ROOT::Internal::RColumnElementBase &element,
                                                     ROOT::Internal::RPageAllocator &pageAlloc);
 
-   EPageStorageType GetType() final { return EPageStorageType::kSource; }
+   const std::string GetNTupleName() const { return fNTupleName; }
    const ROOT::RNTupleReadOptions &GetReadOptions() const { return fOptions; }
+   ROOT::Experimental::Detail::RNTupleMetrics &GetMetrics() { return fMetrics; }
+
+   void SetTaskScheduler(RNTupleTaskScheduler *taskScheduler) { fTaskScheduler = taskScheduler; }
 
    /// Takes the read lock for the descriptor. Multiple threads can take the lock concurrently.
    /// The underlying `std::shared_mutex`, however, is neither read nor write recursive:
@@ -959,8 +827,9 @@ public:
       return RSharedDescriptorGuard(fDescriptor, fDescriptorLock);
    }
 
-   ColumnHandle_t AddColumn(ROOT::DescriptorId_t fieldId, ROOT::Internal::RColumn &column) override;
-   void DropColumn(ColumnHandle_t columnHandle) override;
+   // Get the on-disk of the given column and make it part of the set of active columns
+   DescriptorId_t AddColumn(ROOT::DescriptorId_t fieldId, const ROOT::Internal::RColumn &column);
+   void DropColumn(const ROOT::Internal::RColumn &column);
 
    /// Loads header and footer without decompressing or deserializing them. This can be used to asynchronously open
    /// a file in the background. The method is idempotent and it is called as a first step in `Attach()`.
@@ -993,10 +862,12 @@ public:
    /// Allocates and fills a page that contains the index-th element. Calls into the concrete page source
    /// for loading the corresponding sealed page of cluster where necessary.
    /// Returns a default-constructed RPage for suppressed columns.
-   virtual ROOT::Internal::RPageRef LoadPage(ColumnHandle_t columnHandle, ROOT::NTupleSize_t globalIndex);
+   virtual ROOT::Internal::RPageRef
+   LoadPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem, ROOT::NTupleSize_t globalIndex);
    /// Another version of `LoadPage` that allows to specify cluster-relative indexes.
    /// Returns a default-constructed RPage for suppressed columns.
-   virtual ROOT::Internal::RPageRef LoadPage(ColumnHandle_t columnHandle, RNTupleLocalIndex localIndex);
+   virtual ROOT::Internal::RPageRef
+   LoadPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem, RNTupleLocalIndex localIndex);
 
    /// Read the packed and compressed bytes of a page into the memory buffer provided by `sealedPage`. The sealed page
    /// can be used subsequently in a call to `RPageSink::CommitSealedPage`.

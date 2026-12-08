@@ -131,6 +131,7 @@ protected:
    void Unlock() override {}
    Bool_t IsLocked() override { return kFALSE; }
 
+   Bool_t IsUsesVirtualX() const override { return kFALSE; }
    Bool_t IsWeb() const override { return kTRUE; }
    Bool_t PerformUpdate(Bool_t async) override;
    TVirtualPadPainter *CreatePadPainter() override;
@@ -273,6 +274,8 @@ public:
    static bool ProduceImage(TPad *pad, const char *filename, Int_t width = 0, Int_t height = 0);
 
    static bool ProduceImages(std::vector<TPad *> pads, const char *filename, Int_t width = 0, Int_t height = 0);
+
+   static bool ProduceImagesP(std::vector<TPad *> *pads, const char *filename, Int_t width = 0, Int_t height = 0);
 
    static void BatchImageMode(UInt_t n = 100);
 

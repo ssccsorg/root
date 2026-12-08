@@ -49,18 +49,13 @@ public:
    {
    }
 
-   ColumnHandle_t AddColumn(ROOT::DescriptorId_t, ROOT::Internal::RColumn &column) final
-   {
-      return {fNColumns++, &column};
-   }
+   DescriptorId_t AddColumn(ROOT::DescriptorId_t, const ROOT::Internal::RColumn &) final { return fNColumns++; }
 
    const ROOT::RNTupleDescriptor &GetDescriptor() const final
    {
       static ROOT::RNTupleDescriptor descriptor;
       return descriptor;
    }
-
-   ROOT::NTupleSize_t GetNEntries() const final { return 0; }
 
    void ConnectFields(const std::vector<ROOT::RFieldBase *> &fields, ROOT::NTupleSize_t firstEntry)
    {
@@ -80,16 +75,16 @@ public:
    }
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &) final {}
 
-   void CommitSuppressedColumn(ColumnHandle_t) final {}
-   void CommitPage(ColumnHandle_t, const ROOT::Internal::RPage &page) final
+   void CommitSuppressedColumn(DescriptorId_t) final {}
+   void CommitPage(DescriptorId_t, const ROOT::Internal::RColumnElementBase &, const ROOT::Internal::RPage &page) final
    {
       fNBytesCurrentCluster += page.GetNBytes();
    }
-   void CommitSealedPage(ROOT::DescriptorId_t, const RSealedPage &page) final
+   void CommitSealedPage(ROOT::DescriptorId_t, const ROOT::Internal::RSealedPage &page) final
    {
       fNBytesCurrentCluster += page.GetBufferSize();
    }
-   void CommitSealedPageV(std::span<RSealedPageGroup> ranges) final
+   void CommitSealedPageV(std::span<ROOT::Internal::RSealedPageGroup> ranges) final
    {
       for (auto &range : ranges) {
          for (auto sealedPageIt = range.fFirst; sealedPageIt != range.fLast; ++sealedPageIt) {

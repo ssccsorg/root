@@ -182,7 +182,7 @@ jobs:
       - name: Nightlies and push to branch
         if:   github.event_name == 'schedule' || github.event_name == 'push'
         env:
-          OVERRIDES: ${{ github.event_name == 'push' && format('{0} {1} {2}', '--overrides', env.GLOBAL_OVERRIDES, join( matrix.overrides, ' ')) || '' }}
+          OVERRIDES: ${{ github.event_name == 'push' && format('{0} {1} {2}', '--overrides', env.GLOBAL_OVERRIDES || '', join( matrix.overrides, ' ')) || '' }}
           BASE_REF:  ${{ github.event_name == 'push' && github.ref_name || inputs.ref_name }}
           # For pushes, build exactly the pushed commit, not wherever the
           # branch happens to be when the job starts (issue #14061).
@@ -306,7 +306,7 @@ jobs:
               python .github/workflows/root-ci-config/build_root.py
                     --buildtype       ${{ matrix.config }}
                     --platform        windows10
-                    --incremental     $INCREMENTAL
+                    --incremental     %INCREMENTAL%
                     --base_ref        ${{ github.base_ref }}
                     --sha             ${{ github.sha }}
                     --pull_repository ${{ github.event.pull_request.head.repo.clone_url }}
@@ -453,11 +453,6 @@ jobs:
             is_special: true
             property: "benchmark build"
             overrides: ["CMAKE_CXX_STANDARD=20"]
-          # Disable GPU builds until the DNS problem is solved
-          # - image: ubuntu2404-cuda
-          #   is_special: true
-          #   property: gpu
-          #   extra-runs-on: gpu
           # openSUSE Leap
           - image: opensuse16
             platform_config: opensuse16-march_native
@@ -477,29 +472,46 @@ jobs:
     container:
       image: registry.cern.ch/root-ci/${{ matrix.image }}:buildready # KEEP IN SYNC WITH env key below
       options: --security-opt label=disable --rm ${{ matrix.property == 'gpu' && '--device nvidia.com/gpu=all' || '' }} # KEEP IN SYNC WITH env key below
-      volumes:
-        - ${{ matrix.image }}_ccache_volume:/github/home/.cache/ccache
       env:
         CONTAINER_IMAGE: "registry.cern.ch/root-ci/${{ matrix.image }}:buildready" #KEEP IN SYNC WITH ABOVE
-        CONTAINER_OPTIONS: "--security-opt label=disable --rm ${{ matrix.property == 'gpu' && '--device nvidia.com/gpu=all' || '' }}" #KEEP IN SYNC WITH ABOVE
 
     env:
       BUILD_DIR: /github/home/ROOT-CI/build
       INSTALL_DIR: /github/home/ROOT-CI/install
       POST_INSTALL_DIR: /github/home/ROOT-CI/PostInstall
       PYTHON_VENV: ${{ matrix.python_venv || '/py-venv/ROOT-CI' }}
+      # From forks, USE_SCCACHE is always unset, so for PRs we default to trying to read it
+      SCCACHE_ENABLED: ${{ github.event_name == 'pull_request' || ( vars.USE_SCCACHE == 'true' && contains(fromJSON('["pull_request", "workflow_dispatch", "push"]'), github.event_name) ) }}
+      SCCACHE_GHA_ENABLED: false
+      SCCACHE_BUCKET: ROOT-build-artifacts
+      SCCACHE_ENDPOINT: https://s3.cern.ch
+      SCCACHE_REGION: auto
+      SCCACHE_S3_KEY_PREFIX: 'sccache/${{ matrix.image }}'
 
     steps:
+      - name: Set up sccache-cache
+        if: env.SCCACHE_ENABLED == 'true'
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       - name: Set up environment
+        env:
+          S3_ID: ${{ vars.SCCACHE_S3_ACCESS_KEY }}
         run: |
-          ccache -o max_size=${{ matrix.is_special && '5G' || '1.5G' }}
-          ccache -s || true
           if [ -d "$PYTHON_VENV/bin/" ]; then
-            . "$PYTHON_VENV/bin/activate" && echo PATH=$PATH >> $GITHUB_ENV;
+            echo "$PYTHON_VENV/bin/" >> $GITHUB_PATH;
           fi
           if ${{ contains(matrix.property, 'auto-registration off') }}; then
             echo "Disabling ROOT's object auto registration for this job"
             echo ROOT_OBJECT_AUTO_REGISTRATION=0 >> $GITHUB_ENV;
+          fi
+          if [ "${SCCACHE_ENABLED}" = "true" ]; then
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
+            echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
+            echo "CMAKE_CUDA_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
+            if [ -z "${S3_ID}" ]; then
+              # No credentials, read-only mode. We are probably in a PR from a fork
+              echo "SCCACHE_S3_NO_CREDENTIALS=1" >> $GITHUB_ENV
+            fi
           fi
 
       - name: Checkout
@@ -511,26 +523,25 @@ jobs:
         env:
           GITHUB_CONTEXT: ${{ toJSON(github) }}
           JOB_CONTEXT: ${{ toJSON(job) }}
-          ENV_CONTEXT: ${{ toJSON(env) }}
         run: |
           echo "$GITHUB_CONTEXT"
           echo "--------------------------"
           echo "$JOB_CONTEXT"
-          echo "--------------------------"
-          echo "$ENV_CONTEXT"
 
       - name: Print debug info
-        run:  'printf "%s@%s\\n" "$(whoami)" "$(hostname)";
-               ls -la;
-               echo "Path is: $PATH"
-              '
+        run: |
+          printf "%s@%s\\n" "$(whoami)" "$(hostname)";
+          ls -la;
+          echo "Path is: $PATH";
+          python3 --version;
 
       - uses: root-project/gcc-problem-matcher-improved@main
         with:
           build-directory: /github/home/ROOT-CI/src/
 
       - name: Pull Request Build
-        if:   ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' }}
+        id: PR
         env:
           INCREMENTAL: ${{ !contains(github.event.pull_request.labels.*.name, 'clean build') }}
           GITHUB_PR_ORIGIN: ${{ github.event.pull_request.head.repo.clone_url }}
@@ -539,7 +550,6 @@ jobs:
                     --buildtype       RelWithDebInfo
                     --platform        ${{ matrix.image }}
                     --platform_config ${{ matrix.platform_config }}
-                    --dockeropts      \"$CONTAINER_OPTIONS\"
                     --incremental     $INCREMENTAL
                     --base_ref        ${{ github.base_ref }}
                     --sha             ${{ github.sha }}
@@ -551,6 +561,7 @@ jobs:
               "
 
       - name: Workflow dispatch
+        id: Workflow
         if:   ${{ github.event_name == 'workflow_dispatch' && !matrix.is_special }}
         run: ".github/workflows/root-ci-config/build_root.py
                     --buildtype      ${{ inputs.buildtype }}
@@ -564,6 +575,7 @@ jobs:
               "
 
       - name: Nightly build
+        id: Nightly
         if:   github.event_name == 'schedule'
         run: ".github/workflows/root-ci-config/build_root.py
                     --buildtype      RelWithDebInfo
@@ -579,6 +591,8 @@ jobs:
         if:   github.event_name == 'push'
         env:
           OVERRIDES: ${{ join( matrix.overrides, ' ') }}
+          AWS_ACCESS_KEY_ID: ${{ env.SCCACHE_ENABLED == 'true' && vars.SCCACHE_S3_ACCESS_KEY || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.SCCACHE_ENABLED == 'true' && secrets.SCCACHE_S3_ACCESS_SECRET || '' }}
         run: ".github/workflows/root-ci-config/build_root.py
                     --buildtype      RelWithDebInfo
                     --platform       ${{ matrix.image }}
@@ -586,10 +600,13 @@ jobs:
                     --incremental    false
                     --base_ref       ${{ github.ref_name }}
                     --sha            ${{ github.sha }}
-                    --binaries       ${{ startsWith(github.ref, 'refs/tags/') }}
+                    --binaries       false
                     --repository     ${{ github.server_url }}/${{ github.repository }}
                     --overrides       ${GLOBAL_OVERRIDES} ${OVERRIDES}
               "
+
+      - name: sccache stats
+        run: sccache --show-stats || true
 
       - name: Upload test results
         if:   ${{ !cancelled() }}
@@ -606,13 +623,9 @@ jobs:
           path: /github/home/ROOT-CI/packages/root_v*
           if-no-files-found: error
 
-      - name: ccache info (post)
-        run: |
-          ccache -s || true
-
       - name: Install
         id: install
-        if: ${{ !cancelled() && !(matrix.is_special && github.event_name == 'workflow_dispatch') }}
+        if: ${{ steps.PR.outcome == 'success' || steps.Nightly.outcome == 'success' || steps.Workflow.outcome == 'success' }}
         run: cmake --install ${{ env.BUILD_DIR }} --prefix ${{ env.INSTALL_DIR }}
 
       - name: Check headers

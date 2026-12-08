@@ -1,40 +1,19 @@
-# ROOT-8096
+# ROOT-8096: cling's forward declaration printer, which genreflex uses to write
+# the dictionary's forward declarations, did not handle template argument packs
+# like the one in Packing<float,int,Packing<int,double>>. The main point of this
+# test is that genreflex succeeds on definitions.h. load.C then instantiates one
+# of the selected classes, which loads the library through the rootmap.
 
-add_custom_command(OUTPUT dict.cxx dict_rdict.pcm
-   COMMAND ${ROOT_genreflex_CMD} ${CMAKE_CURRENT_SOURCE_DIR}/definitions.h -o dict.cxx  --selection_file=${CMAKE_CURRENT_SOURCE_DIR}/selection.xml --rootmap libROOT-8096.rootmap --rootmap-lib libROOT-8096${libsuffix} )
+# NO_ROOTMAP only disables the macro's default rootmap, which is named after the
+# dictionary and points to lib<dictionary>_dictrflx rather than to LIBNAME. The
+# OPTIONS ask genreflex for a rootmap that points to the library actually built.
+ROOTTEST_GENERATE_REFLEX_DICTIONARY(dict definitions.h
+                                    SELECTION selection.xml
+                                    LIBNAME libROOT-8096
+                                    NO_ROOTMAP
+                                    OPTIONS --rootmap=libROOT-8096.rootmap --rootmap-lib=libROOT-8096${libsuffix})
 
-set_source_files_properties(dict.cxx PROPERTIES GENERATED TRUE)
-
-add_library(ROOT-8096 EXCLUDE_FROM_ALL SHARED dict.cxx)
-set_target_properties(ROOT-8096 PROPERTIES  ${ROOT_LIBRARY_PROPERTIES} )
-
-target_link_libraries(ROOT-8096 ${ARG_LIBRARIES} ${ROOT_LIBRARIES})
-set_property(TARGET ROOT-8096 APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR})
-
-set_directory_properties(PROPERTIES ADDITIONAL_MAKE_CLEAN_FILES dict.cxx dict_rdict.pcm libROOT-8096.rootmap)
-
-add_test(NAME roottest-cling-dict-ROOT-8096-build
-         COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
-                                  ${build_config}
-                                  --target  ROOT-8096${fast}
-                                  -- ${always-make})
-#                                  --target  ${targetname_libgen}${fast})
-set_property(TEST roottest-cling-dict-ROOT-8096-build PROPERTY FIXTURES_SETUP roottest-cling-dict-ROOT-8096-build)
-set_property(TEST roottest-cling-dict-ROOT-8096-build PROPERTY ENVIRONMENT ${ROOTTEST_ENVIRONMENT})
-if(GeneratorNeedsBuildSerialization)
-   if(GeneratorNeedsResourecLock)
-      set_property(TEST roottest-cling-dict-ROOT-8096-build APPEND PROPERTY RESOURCE_LOCK CMAKE_BUILD)
-   endif()
-   set_property(TEST roottest-cling-dict-ROOT-8096-build APPEND PROPERTY FIXTURES_REQUIRED CMAKE_BUILD_ALL)
-endif()
-
-if(MSVC AND NOT CMAKE_GENERATOR MATCHES Ninja)
-   set(load_precmd ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/libROOT-8096.dll ${CMAKE_CURRENT_BINARY_DIR}/)
-endif()
 ROOTTEST_ADD_TEST(load
                   MACRO load.C
-                  PRECMD ${load_precmd}
-                  FIXTURES_REQUIRED roottest-cling-dict-ROOT-8096-build
-                  OUTREF load.ref)
-
-ROOTTEST_ADD_TESTDIRS()
+                  OUTREF load.ref
+                  FIXTURES_REQUIRED ${GENERATE_REFLEX_TEST}-fixture)

@@ -16,6 +16,7 @@
 #include <ROOT/RError.hxx>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -50,7 +51,7 @@ std::unique_ptr<T[]> MakeUninitArray(std::size_t size)
 /// Check whether a given string is a valid name according to the RNTuple specification
 RResult<void> EnsureValidNameForRNTuple(std::string_view name, std::string_view where);
 
-/// Used for string interning of repeated type names, field names, etc. The call operator returns for every
+/// Used for string interning of repeated type names, field names, etc. The Intern() method returns for every
 /// given string the one immutable pointer to that string in the pool. After calling Freeze(), no new string
 /// must be added and the pool is safe to use from multiple threads.
 class RStringPool {
@@ -71,6 +72,16 @@ public:
    /// Throws if frozen and str is not yet in the pool.
    const std::string *Intern(std::string_view str);
    void Freeze() { fFrozen = true; }
+};
+
+/// The interface of a task scheduler to schedule page (de)compression tasks
+class RNTupleTaskScheduler {
+public:
+   virtual ~RNTupleTaskScheduler() = default;
+   /// Take a callable that represents a task
+   virtual void AddTask(const std::function<void(void)> &taskFunc) = 0;
+   /// Blocks until all scheduled tasks finished
+   virtual void Wait() = 0;
 };
 
 } // namespace Internal

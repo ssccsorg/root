@@ -3,7 +3,7 @@
 
 // TODO: add dependency from JSROOT components
 
-sap.ui.define([], function() {
+sap.ui.define(['rootui5/eve7/lib/ElementMaker'], function(ElementMaker) {
 
    "use strict";
 
@@ -36,11 +36,11 @@ sap.ui.define([], function() {
          this.global_selection_id = null;
          this.global_highlight_id = null;
 
-         this.EChangeBits = { "kCBCoreJson": 1, "kCBTrans": 2, "kCBObjProps": 4, "kCBVisibility": 8,  "kCBAdded": 16 };
+         this.EChangeBits = { "kCBCoreJson": 1, "kCBTrans": 2, "kCBObjProps": 4, "kCBVisibility": 8,  "kCBAdded": 16,
+                              "kCBRenderEntries": 32 };
 
          this.controllers = [];
          this.gl_controllers = [];
-         this.selection_change_foos = [];
 
          this.initialized = false;
          this.busyProcessingChanges = false;
@@ -65,7 +65,6 @@ sap.ui.define([], function() {
       UseConnection(handle)
       {
          this.handle = handle;
-         this.is_rcore = (handle.getUserArgs("GLViewer") == "RCore");
 
          handle.setReceiver(this);
          handle.connect();
@@ -131,11 +130,6 @@ sap.ui.define([], function() {
       RegisterGlController(c)
       {
          this.gl_controllers.push(c);
-      }
-
-      RegisterSelectionChangeFoo(arg)
-      {
-         this.selection_change_foos.push(arg);
       }
 
       /** Called when data comes via the websocket */
@@ -221,10 +215,11 @@ sap.ui.define([], function() {
 
          if (!this.handle.isStandalone() || (mir_call == "NextEvent()")) {
 
+            // The keys are the members of REveManager::MIR, read with TBufferJSON::FromJSON().
             let req = {
-               "mir" : mir_call,
+               "fMir" : mir_call,
                "fElementId" : element_id,
-               "class" : element_class
+               "fClass" : element_class
             }
 
             this.handle.send(JSON.stringify(req));
@@ -404,6 +399,8 @@ sap.ui.define([], function() {
             else {
                console.warn("EveManager.removeElements can't remove child from mother, mother id = ", elem.fMotherId);
             }
+            if (elem.render_data)
+               ElementMaker.forRenderData(elem.render_data).release(elem.render_data);
             delete this.map[elId];
          }
       }
@@ -506,9 +503,19 @@ sap.ui.define([], function() {
                }
             }
 
+            // New contents of some render data entries: the element keeps its
+            // render data and takes the new arrays; EveScene updates the GPU
+            // resources the entries became.
+            if ((em.changeBit & this.EChangeBits.kCBRenderEntries) && !(em.changeBit & this.EChangeBits.kCBObjProps)) {
+               em.changed_entries = ElementMaker.forRenderData(obj.render_data).merge(obj.render_data, em.render_data);
+               delete em.render_data;
+            }
+
             if (em.changeBit & this.EChangeBits.kCBObjProps) {
                // Optional keys: clear the old values; the message brings the
                // current ones, if any.
+               if (obj.render_data)
+                  ElementMaker.forRenderData(obj.render_data).release(obj.render_data);
                delete obj.render_data;
                delete obj.bbox;
                delete obj.bbox_not_in_world;
@@ -566,37 +573,37 @@ sap.ui.define([], function() {
 
             if (!elem.render_data) continue;
 
-            // in the scene change update check change bits are kCBElementAdded or kCBObjProps
-           //  see REveScene::StreamRepresentationChanges binary stream
+            // In a scene change only kCBElementAdded, kCBObjProps and kCBRenderEntries
+            // carry binary data, see REveScene::StreamRepresentationChanges.
             if (this.scene_changes) {
                if (!(elem.changeBit & this.EChangeBits.kCBObjProps
-                  || elem.changeBit & this.EChangeBits.kCBAdded))
+                  || elem.changeBit & this.EChangeBits.kCBAdded
+                  || elem.changeBit & this.EChangeBits.kCBRenderEntries))
                   continue;
             }
 
             let rd = elem.render_data,
-                off = offset + rd.rnr_offset,
-                obj = this.GetElement(elem.fElementId);
+                off = offset + rd.rnr_offset;
 
             if (off !== lastoff)
                console.error('Element ' + elem.fName + ' offset mismatch ' + off + ' != ' + lastoff);
 
-            // Copies, not views: the message's buffer is then freed, and each
-            // element's arrays go with the element.
-            if (rd.vert_size) {
-               rd.vtxBuff = new Float32Array(rawdata, off, rd.vert_size).slice();
-               off += rd.vert_size*4;
-            }
-            if (rd.norm_size) {
-               rd.nrmBuff = new Float32Array(rawdata, off, rd.norm_size).slice();
-               off += rd.norm_size*4;
-            }
-            if (rd.index_size) {
-               rd.idxBuff = new Uint32Array(rawdata, off, rd.index_size).slice();
-               off += rd.index_size*4;
+            // Render data without entries has no block whose size is known:
+            // the element is skipped, and the next element's offset check
+            // reports the bytes it may have had.
+            if (!rd.entries) {
+               console.error('Element ' + elem.fName + ' (' + elem.fElementId + '): render_data without entries');
+               continue;
             }
 
-            lastoff = off;
+            // The tagged entries, read by the maker class of rnr_func; by
+            // default each is a copy of its bytes, typed by the entry.
+            try {
+               lastoff = ElementMaker.forRenderData(rd).ingest(rd, rawdata, off);
+            } catch (e) {
+               console.error('Element ' + elem.fName + ':', e);
+               lastoff = off + (rd.size || 0);
+            }
          }
 
          if (lastoff !== rawdata.byteLength)
@@ -769,18 +776,6 @@ sap.ui.define([], function() {
          sel.prev_sel_list = sel.sel_list;
          sel.sel_list      = [];
 
-         // XXXXX handle outline visible/hidden color changes
-         // Should I check for change? Do I have old values?
-         // Also ... check how this is done on init.
-         // And think how to do it for multiple selections / connections
-         // -----
-         for (let foo of this.selection_change_foos)
-         {
-            // XXXX Need to be smarter, pass which selection has changed.
-            // But also need some support for more of them and their handling.
-            foo(this);
-         }
-
          // redraw
          for (let item of changedSet)
          {
@@ -800,8 +795,6 @@ sap.ui.define([], function() {
          let scene = this.GetElement(element.fSceneId);
          this.callSceneReceivers(scene, "SelectElement",
                                  selection_obj, element.fElementId, sec_idcs, extra);
-
-         // console.log("EveManager.SelectElement", element, scene.$receivers[0].viewer.outline_pass.id2obj_map);
       }
 
       UnselectElement(selection_obj, element)
@@ -810,8 +803,6 @@ sap.ui.define([], function() {
 
          this.callSceneReceivers(scene, "UnselectElement",
                                  selection_obj, element.fElementId);
-
-         // console.log("EveManager.UnselectElement", element, scene.$receivers[0].viewer.outline_pass.id2obj_map);
       }
 
       ServerEndRedrawCallback()
@@ -830,11 +821,8 @@ sap.ui.define([], function() {
             }
          }
 
-         if (this.is_rcore)
-         {
-            for (let v of viewers ) {
-               v.timeStampAttributesAndTextures();
-            }
+         for (let v of viewers ) {
+            v.timeStampAttributesAndTextures();
          }
 
          for (let item of recs) {
@@ -849,11 +837,8 @@ sap.ui.define([], function() {
             }
          }
 
-         if (this.is_rcore)
-         {
-            for (let v of viewers ) {
-               v.clearAttributesAndTextures();
-            }
+         for (let v of viewers ) {
+            v.clearAttributesAndTextures();
          }
 
 
@@ -898,7 +883,7 @@ sap.ui.define([], function() {
          {
             let v = ctrl.viewer;
             if (!v || typeof v.grabAndPostImage !== "function")
-               continue; // e.g. the JSRoot/Three viewers, which have no capture path
+               continue; // no viewer yet, or one without a capture path
 
             let eveView = this.GetElement(ctrl.eveViewerId);
             let name = eveView ? eveView.fName : "unknown_view";
@@ -927,7 +912,9 @@ sap.ui.define([], function() {
          }
       }
 
-      /** Returns true if element match to some entry in selection */
+      /** Whether the selection `globalid` holds just `eve_el` with the
+        * secondary indices `indx`: an index, an array of them, or none. An
+        * index of 0 is an index, not none. */
       MatchSelection(globalid, eve_el, indx) {
          let so = this.GetElement(globalid);
 
@@ -936,16 +923,12 @@ sap.ui.define([], function() {
          {
             let h = a[0];
             if (h.primary == eve_el.fElementId || h.primary == eve_el.fMasterId) {
-               if (indx) {
-                  if (h.sec_idcs && h.sec_idcs[0] == indx) {
-                     return true;
-                  }
-               }
-               if ( ! indx && ! h.sec_idcs.length) {
-                  return true;
-               }
+               let want = Array.isArray(indx) ? indx : (Number.isInteger(indx) ? [ indx ] : []);
+               let have = h.sec_idcs || [];
+               return want.length == have.length && want.every((v, i) => v == have[i]);
             }
          }
+         return false;
       }
 
       UT_EveViewerUpdate(el) {

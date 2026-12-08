@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <stdexcept>
 
 
@@ -1909,7 +1910,9 @@ TH1D *TH3::DoProject1D(const char* name, const char * title, int imin1, int imax
       opt.Remove(opt.First("o"),1);
    }
 
-   TH1D * h1 = DoProject1D(name, title, projAxis, &out1, &out2, computeErrors, originalRange,true,true,opt.Contains("width"));
+   const bool useWidth = opt.Contains("width");
+   opt.ReplaceAll("width", " ");
+   TH1D *h1 = DoProject1D(name, title, projAxis, &out1, &out2, computeErrors, originalRange, true, true, useWidth);
 
    // // restore original range
    // if (axis1->TestBit(TAxis::kAxisRange)) {
@@ -1920,6 +1923,7 @@ TH1D *TH3::DoProject1D(const char* name, const char * title, int imin1, int imax
    // draw in current pad
    if (h1 && opt.Contains("d")) {
       opt.Remove(opt.First("d"),1);
+      opt.Remove(TString::kBoth, ' ');
       TVirtualPad::TContext ctxt(gROOT->GetSelectedPad(), true, true);
       if (!gPad || !gPad->FindObject(h1)) {
          h1->Draw(opt);
@@ -2106,7 +2110,8 @@ TH1D *TH3::DoProject1D(const char* name, const char * title, const TAxis* projX,
    bool resetStats = true;
    double eps = 1.E-12;
    if (IsA() == TH3F::Class() ) eps = 1.E-6;
-   if (fTsumw != 0 && TMath::Abs( fTsumw - totcont) <  TMath::Abs(fTsumw) * eps) resetStats = false;
+   if (!useWidth && fTsumw != 0 && TMath::Abs(fTsumw - totcont) < TMath::Abs(fTsumw) * eps)
+      resetStats = false;
 
    bool resetEntries = resetStats;
    // entries are calculated using underflow/overflow. If excluded entries must be reset
@@ -2337,7 +2342,8 @@ TH2D *TH3::DoProject2D(const char* name, const char * title, const TAxis* projX,
    bool resetStats = true;
    double eps = 1.E-12;
    if (IsA() == TH3F::Class() ) eps = 1.E-6;
-   if (fTsumw != 0 && TMath::Abs( fTsumw - totcont) <  TMath::Abs(fTsumw) * eps) resetStats = false;
+   if (!useWidth && fTsumw != 0 && TMath::Abs(fTsumw - totcont) < TMath::Abs(fTsumw) * eps)
+      resetStats = false;
 
    bool resetEntries = resetStats;
    // entries are calculated using underflow/overflow. If excluded entries must be reset
@@ -2582,9 +2588,12 @@ TH1 *TH3::Project3D(Option_t *option) const
 
    }
 
-   // draw in current pad
+   // Preserve width in the projection name generated above.
+   opt.ReplaceAll("width", " ");
    if (h && opt.Contains("d")) {
       opt.Remove(opt.First("d"),1);
+      opt.Replace(opt.Index(ptype), ptype.Length(), " ");
+      opt.Remove(TString::kBoth, ' ');
       TVirtualPad::TContext ctxt(gROOT->GetSelectedPad(), true, true);
       if (!gPad || !gPad->FindObject(h)) {
          h->Draw(opt);
@@ -4167,7 +4176,8 @@ TH3I::TH3I(const TH3I &h3i) : TH3(), TArrayI()
 
 void TH3I::AddBinContent(Int_t bin)
 {
-   if (fArray[bin] < INT_MAX) fArray[bin]++;
+   if (fArray[bin] < std::numeric_limits<int>::max())
+      fArray[bin]++;
 }
 
 
@@ -4179,9 +4189,14 @@ void TH3I::AddBinContent(Int_t bin)
 void TH3I::AddBinContent(Int_t bin, Double_t w)
 {
    Long64_t newval = fArray[bin] + Long64_t(w);
-   if (newval > -INT_MAX && newval < INT_MAX) {fArray[bin] = Int_t(newval); return;}
-   if (newval < -INT_MAX) fArray[bin] = -INT_MAX;
-   if (newval >  INT_MAX) fArray[bin] =  INT_MAX;
+   if (newval > -std::numeric_limits<int>::max() && newval < std::numeric_limits<int>::max()) {
+      fArray[bin] = Int_t(newval);
+      return;
+   }
+   if (newval < -std::numeric_limits<int>::max())
+      fArray[bin] = -std::numeric_limits<int>::max();
+   if (newval > std::numeric_limits<int>::max())
+      fArray[bin] = std::numeric_limits<int>::max();
 }
 
 
@@ -4373,7 +4388,8 @@ TH3L::TH3L(const TH3L &h3l) : TH3(), TArrayL64()
 
 void TH3L::AddBinContent(Int_t bin)
 {
-   if (fArray[bin] < LLONG_MAX) fArray[bin]++;
+   if (fArray[bin] < std::numeric_limits<long long>::max())
+      fArray[bin]++;
 }
 
 
@@ -4385,9 +4401,14 @@ void TH3L::AddBinContent(Int_t bin)
 void TH3L::AddBinContent(Int_t bin, Double_t w)
 {
    Long64_t newval = fArray[bin] + Long64_t(w);
-   if (newval > -LLONG_MAX && newval < LLONG_MAX) {fArray[bin] = newval; return;}
-   if (newval < -LLONG_MAX) fArray[bin] = -LLONG_MAX;
-   if (newval >  LLONG_MAX) fArray[bin] =  LLONG_MAX;
+   if (newval > -std::numeric_limits<long long>::max() && newval < std::numeric_limits<long long>::max()) {
+      fArray[bin] = newval;
+      return;
+   }
+   if (newval < -std::numeric_limits<long long>::max())
+      fArray[bin] = -std::numeric_limits<long long>::max();
+   if (newval > std::numeric_limits<long long>::max())
+      fArray[bin] = std::numeric_limits<long long>::max();
 }
 
 

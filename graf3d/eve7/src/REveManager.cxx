@@ -23,6 +23,7 @@
 #include <ROOT/REveSystem.hxx>
 #include <ROOT/RWebWindowsManager.hxx>
 #include <ROOT/REveGeoTopNode.hxx>
+#include <ROOT/REveText.hxx>
 
 #include "TGeoManager.h"
 #include "TGeoMatrix.h"
@@ -42,10 +43,15 @@
 #include "THttpServer.h"
 #include "TTimer.h"
 #include "TApplication.h"
+#include "TBufferJSON.h"
 
+#include "REveAssetDir.hxx"
+
+#include <algorithm>
 #include <exception>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <iostream>
 #include <regex>
@@ -55,8 +61,6 @@
 #if defined(R__LINUX) || defined(R__MACOSX)
 #include <pthread.h>
 #endif
-
-#include <nlohmann/json.hpp>
 
 using namespace ROOT::Experimental;
 namespace REX = ROOT::Experimental;
@@ -74,7 +78,9 @@ struct MIR_TL_Data_t
    }
 };
 
-thread_local std::vector<ROOT::RLogEntry> gEveLogEntries;
+// Log entries for the clients, from any thread; the next EndChanges takes them.
+std::mutex gEveLogMutex;
+std::vector<ROOT::RLogEntry> gEveLogEntries;
 thread_local MIR_TL_Data_t gMIRData;
 
 namespace {
@@ -109,10 +115,8 @@ Manages elements, GUI, GL scenes and GL viewers.
 
 Following parameters can be specified in .rootrc file
 
-WebEve.GLViewer:  Three  # kind of GLViewer, either Three, JSRoot or RCore
 WebEve.DisableShow:   1  # do not start new web browser when REveManager::Show is called
 WebEve.HTimeout:     200 # timeout in ms for elements highlight
-WebEve.DblClick:    Off  # mouse double click handling in GL viewer: Off or Reset
 WebEve.TableRowHeight: 33  # size of each row in pixels in the Table view, can be used to make design more compact
 */
 
@@ -204,15 +208,12 @@ REveManager::REveManager()
    fWebWindow->UseServerThreads();
    fWebWindow->SetDefaultPage("file:rootui5sys/eve7/index.html");
 
-   const char *gl_viewer = gEnv->GetValue("WebEve.GLViewer", "RCore");
-   const char *gl_dblclick = gEnv->GetValue("WebEve.DblClick", "Off");
+   // Serve the SDF font and image directories, which can be set before the manager exists.
+   REX::Internal::REveAssetDir::RegisterAll();
+
    Int_t htimeout = gEnv->GetValue("WebEve.HTimeout", 250);
    Int_t table_row_height = gEnv->GetValue("WebEve.TableRowHeight", 0);
-   fWebWindow->SetUserArgs(Form("{ GLViewer: \"%s\", DblClick: \"%s\", HTimeout: %d, TableRowHeight: %d }", gl_viewer,
-                                gl_dblclick, htimeout, table_row_height));
-
-   if (strcmp(gl_viewer, "RCore") == 0)
-      fIsRCore = true;
+   fWebWindow->SetUserArgs(Form("{ HTimeout: %d, TableRowHeight: %d }", htimeout, table_row_height));
 
    // this is call-back, invoked when message received via websocket
    fWebWindow->SetCallBacks([this](unsigned connid) { WindowConnect(connid); },
@@ -221,6 +222,14 @@ REveManager::REveManager()
    fWebWindow->SetGeometry(900, 700); // configure predefined window geometry
    fWebWindow->SetConnLimit(100);     // maximal number of connections
    fWebWindow->SetMaxQueueLength(1000); // number of allowed entries in the window queue
+
+   // The hover tooltip of GL viewers is drawn with this SDF font. Asserting it
+   // also serves the sdf-fonts/ location, which otherwise only happens when an
+   // REveText or viewer axes are created.
+   {
+      std::string fn = "LiberationSerif-Regular";
+      REveText::AssertSdfFont(fn, std::string(TROOT::GetDataDir().Data()) + "/fonts/" + fn + ".ttf");
+   }
 
    fMIRExecThread = std::thread{[this] { MIRExecThread(); }};
 
@@ -392,7 +401,7 @@ next_free_id:
 
 void REveManager::BrowseElement(ElementId_t id)
 {
-   nlohmann::json msg = {};
+   REveJson msg = {};
    msg["content"] = "BrowseElement";
    msg["id"] = id;
 
@@ -424,7 +433,7 @@ void REveManager::GrabImages(std::string_view event_id, std::string_view url, in
    if (dest.empty())
       dest = gEnv->GetValue("WebEve.ImageGatorUrl", "http://localhost:3000/capture");
 
-   nlohmann::json msg = {};
+   REveJson msg = {};
    // clang-format off
    msg["content"]  = "GrabImage";
    msg["event_id"] = std::string(event_id);
@@ -1045,15 +1054,23 @@ void REveManager::WindowData(unsigned connid, const std::string &arg)
       return;
    }
 
-   nlohmann::json cj = nlohmann::json::parse(arg);
+   // A message that is not a MIR is reported and dropped. FromJSON() throws on
+   // malformed text and on a missing key, and returns nullptr on a wrong _typename.
+   std::unique_ptr<MIR> mir;
+   try {
+      mir = TBufferJSON::FromJSON<MIR>(arg);
+   } catch (std::exception &e) {
+      R__LOG_ERROR(REveLog()) << "cannot read a MIR from '" << arg.substr(0, 200) << "': " << e.what();
+      return;
+   }
+   if (!mir) {
+      R__LOG_ERROR(REveLog()) << "cannot read a MIR from '" << arg.substr(0, 200) << "'";
+      return;
+   }
    if (gDebug > 0)
-      ::Info("REveManager::WindowData", "MIR test %s\n", cj.dump().c_str());
+      ::Info("REveManager::WindowData", "MIR test %s\n", arg.c_str());
 
-   std::string cmd = cj["mir"];
-   int id = cj["fElementId"];
-   std::string ctype = cj["class"];
-
-   ScheduleMIR(cmd, id, ctype, connid);
+   ScheduleMIR(mir->fMir, mir->fElementId, mir->fClass, connid);
 }
 
 //
@@ -1078,31 +1095,32 @@ void REveManager::ExecuteMIR(std::shared_ptr<MIR> mir)
    static const REveException eh(""); // Empty -- all errors go to R__LOG
 
    //if (gDebug > 0)
-      ::Info("REveManager::ExecuteCommand", "MIR cmd %s", mir->fCmd.c_str());
+   ::Info("REveManager::ExecuteCommand", "MIR cmd %s", mir->fMir.c_str());
 
-   std::string tag = mir->fCtype + "::<to-be-determined>";
+   std::string tag = mir->fClass + "::<to-be-determined>";
 
    try {
-      REveElement *el = FindElementById(mir->fId);
-      if ( ! el) throw eh + "Element with id " + mir->fId + " not found";
+      REveElement *el = FindElementById(mir->fElementId);
+      if (!el)
+         throw eh + "Element with id " + mir->fElementId + " not found";
 
       static const std::regex cmd_re("^(\\w[\\w\\d]*)\\(\\s*(.*)\\s*\\)\\s*;?\\s*$", std::regex::optimize);
       std::smatch m;
-      std::regex_search(mir->fCmd, m, cmd_re);
+      std::regex_search(mir->fMir, m, cmd_re);
       if (m.size() != 3)
-         throw eh + "Command string parse error: '" + mir->fCmd + "'.";
+         throw eh + "Command string parse error: '" + mir->fMir + "'.";
 
       static const TClass *elem_cls = TClass::GetClass<REX::REveElement>();
 
-      TClass *call_cls = TClass::GetClass(mir->fCtype.c_str());
+      TClass *call_cls = TClass::GetClass(mir->fClass.c_str());
       if ( ! call_cls)
-         throw eh + "Class '" + mir->fCtype + "' not found.";
+         throw eh + "Class '" + mir->fClass + "' not found.";
 
       void *el_casted = call_cls->DynamicCast(elem_cls, el, false);
       if ( ! el_casted)
-         throw eh + "Dynamic cast from REveElement to '" + mir->fCtype + "' failed.";
+         throw eh + "Dynamic cast from REveElement to '" + mir->fClass + "' failed.";
 
-      tag = mir->fCtype + "::" + m.str(1);
+      tag = mir->fClass + "::" + m.str(1);
 
       std::shared_ptr<TMethodCall> mc;
       auto mmi = fMethCallMap.find(tag);
@@ -1133,7 +1151,7 @@ void REveManager::ExecuteMIR(std::shared_ptr<MIR> mir)
       // This might be needed for function calls that involve data-types TMethodCall
       // can not handle.
       // std::stringstream cmd;
-      // cmd << "((" << mir->fCtype << "*)" << std::hex << std::showbase << (size_t)el << ")->" << mir->fCmd << ";";
+      // cmd << "((" << mir->fClass << "*)" << std::hex << std::showbase << (size_t)el << ")->" << mir->fMir << ";";
       // std::cout << cmd.str() << std::endl;
       // gROOT->ProcessLine(cmd.str().c_str());
    } catch (std::exception &e) {
@@ -1173,7 +1191,7 @@ void REveManager::SendMotionChanges()
       if (!fWebWindow->CanSend(conn.fId, true))
          return;
 
-   nlohmann::json arr = nlohmann::json::array();
+   REveJson arr = REveJson::array();
 
    fWorld->StreamMotionChanges(arr);
    for (auto &el : fScenes->RefChildren()) {
@@ -1185,10 +1203,10 @@ void REveManager::SendMotionChanges()
    if (arr.empty())
       return;
 
-   nlohmann::json msg = {};
+   REveJson msg = {};
    // clang-format off
    msg["content"] = "Motion";
-   msg["els"]     = arr;
+   msg["els"]     = std::move(arr);
    // clang-format on
 
    std::string data = msg.dump();
@@ -1205,7 +1223,7 @@ void REveManager::SendMotionChanges()
 void REveManager::SendSceneChanges()
 {
    // send  begin message
-   nlohmann::json jobj = {};
+   REveJson jobj = {};
    jobj["content"] = "BeginChanges";
    SendToAllConnections(jobj.dump());
 
@@ -1221,16 +1239,22 @@ void REveManager::SendSceneChanges()
    // send end changes message and log messages
    jobj["content"] = "EndChanges";
 
-   if (!gEveLogEntries.empty()) {
+   std::vector<RLogEntry> logEntries;
+   {
+      std::lock_guard<std::mutex> lock(gEveLogMutex);
+      logEntries.swap(gEveLogEntries);
+   }
+
+   if (!logEntries.empty()) {
       constexpr static int numLevels = static_cast<int>(ELogLevel::kDebug) + 1;
       constexpr static std::array<const char *, numLevels> sTag{
         {"{unset-error-level please report}", "FATAL", "Error", "Warning", "Info", "Debug"}};
 
-      jobj["log"] = nlohmann::json::array();
+      jobj["log"] = REveJson::array();
       std::stringstream strm;
-      for (auto entry : gEveLogEntries) {
+      for (auto &entry : logEntries) {
          strm.str("");
-         nlohmann::json item = {};
+         REveJson item = {};
          item["lvl"] = entry.fLevel;
          int cappedLevel = std::min(static_cast<int>(entry.fLevel), numLevels - 1);
          strm <<  "Server " << sTag[cappedLevel] << ":";
@@ -1239,9 +1263,8 @@ void REveManager::SendSceneChanges()
             strm << " " << entry.fLocation.fFuncName;
          strm << " " << entry.fMessage;
          item["msg"] = strm.str();
-         jobj["log"].push_back(item);
+         jobj["log"].push_back(std::move(item));
       }
-      gEveLogEntries.clear();
    }
    SendToAllConnections(jobj.dump());
 }
@@ -1506,6 +1529,7 @@ void REveManager::ErrorHandler(Int_t level, Bool_t abort, const char * location,
    {
       RLogEntry entry(ELogLevel::kError, REveLog());
       entry.fMessage = msg;
+      std::lock_guard<std::mutex> lock(gEveLogMutex);
       gEveLogEntries.emplace_back(entry);
    }
    ::DefaultErrorHandler(level, abort, location, msg);
@@ -1531,14 +1555,36 @@ TStdExceptionHandler::EStatus REveManager::RExceptionHandler::Handle(std::except
    return kSEProceed;
 }
 
-
 ////////////////////////////////////////////////////////////////////////////////
-/// Utility to stream loggs to client.
-/// Return false to supress further emission
+/// Keep the entry, of any channel, for the clients and print it as
+/// RLogHandlerDefault does. Returns false: RLogHandlerDefault prints through
+/// the error handler, which is ErrorHandler(), and that would keep it again.
 
 bool REveManager::Logger::Handler::Emit(const RLogEntry &entry)
 {
-   gEveLogEntries.emplace_back(entry);
+   {
+      std::lock_guard<std::mutex> lock(gEveLogMutex);
+      gEveLogEntries.emplace_back(entry);
+   }
+
+   constexpr static int numLevels = static_cast<int>(ELogLevel::kDebug) + 1;
+   int cappedLevel = std::min(static_cast<int>(entry.fLevel), numLevels - 1);
+   constexpr static std::array<const char *, numLevels> sTag{
+      {"{unset-error-level please report}", "FATAL", "Error", "Warning", "Info", "Debug"}};
+   static constexpr const int errorLevelOld[] = {kFatal /*unset*/, kFatal, kError, kWarning, kInfo, kInfo /*debug*/};
+
+   std::stringstream strm;
+   auto channel = entry.fChannel;
+   if (channel && !channel->GetName().empty())
+      strm << '[' << channel->GetName() << "] ";
+   strm << sTag[cappedLevel];
+   if (!entry.fLocation.fFile.empty())
+      strm << " " << entry.fLocation.fFile << ':' << entry.fLocation.fLine;
+   if (!entry.fLocation.fFuncName.empty())
+      strm << " in " << entry.fLocation.fFuncName;
+
+   ::DefaultErrorHandler(errorLevelOld[cappedLevel], entry.fLevel == ELogLevel::kFatal, strm.str().c_str(),
+                         entry.fMessage.c_str());
    return false;
 }
 

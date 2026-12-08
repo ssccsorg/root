@@ -22,6 +22,7 @@
 #include "RooDataHist.h"
 
 #include <list>
+#include <vector>
 
 class RooRealVar;
 class RooAbsReal;
@@ -46,10 +47,6 @@ public:
     // Return RooDataHist that is represented
     return *_dataHist ;
   }
-
-  /// Replaces underlying RooDataHist with a clone, which is now owned, and returns the clone.
-  /// If the underlying RooDataHist is already owned, then that is returned instead of being cloned.
-  RooDataHist* cloneAndOwnDataHist(const char* newname="");
 
   void setInterpolationOrder(Int_t order) {
     // Set histogram interpolation order
@@ -144,6 +141,10 @@ private:
                                              RooAbsRealLValue& obs,
                                              double xlo,
                                              double xhi);
+
+  static std::vector<double> histogramBoundariesInPlotObs(RooDataHist const &dataHist, RooArgSet const &pdfObsList,
+                                                          RooArgSet const &histObsList, RooAbsRealLValue &obs,
+                                                          double xlo, double xhi);
 
   inline void initializeOwnedDataHist(std::unique_ptr<RooDataHist> &&dataHist)
   {

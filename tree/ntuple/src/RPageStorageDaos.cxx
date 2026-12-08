@@ -238,9 +238,10 @@ ROOT::Experimental::Internal::RPageSinkDaos::RPageSinkDaos(std::string_view ntup
 
 ROOT::Experimental::Internal::RPageSinkDaos::~RPageSinkDaos() = default;
 
-void ROOT::Experimental::Internal::RPageSinkDaos::InitImpl(unsigned char *serializedHeader, std::uint32_t length)
+void ROOT::Experimental::Internal::RPageSinkDaos::CommitHeaderImpl(const unsigned char *serializedHeader,
+                                                                   std::uint32_t length)
 {
-   auto opts = dynamic_cast<RNTupleWriteOptionsDaos *>(fOptions.get());
+   auto opts = dynamic_cast<const RNTupleWriteOptionsDaos *>(&GetWriteOptions());
    fNTupleAnchor.fObjClass = opts ? opts->GetObjectClass() : RNTupleWriteOptionsDaos().GetObjectClass();
 
    auto args = ParseDaosURI(fURI);
@@ -249,7 +250,7 @@ void ROOT::Experimental::Internal::RPageSinkDaos::InitImpl(unsigned char *serial
    fDaosContainer = std::make_unique<RDaosContainer>(std::move(pool), args.fContainerLabel, /*create =*/true);
    fDaosContainer->SetDefaultObjectClass(fNTupleAnchor.fObjClass);
 
-   auto [locator, _] = RDaosContainerNTupleLocator::LocateNTuple(*fDaosContainer, fNTupleName);
+   auto [locator, _] = RDaosContainerNTupleLocator::LocateNTuple(*fDaosContainer, GetNTupleName());
    fNTupleIndex = locator.GetIndex();
 
    auto zipBuffer = MakeUninitArray<unsigned char>(length);
@@ -260,7 +261,7 @@ void ROOT::Experimental::Internal::RPageSinkDaos::InitImpl(unsigned char *serial
 
 ROOT::RNTupleLocator
 ROOT::Experimental::Internal::RPageSinkDaos::CommitSealedPageImpl(ROOT::DescriptorId_t,
-                                                                  const RPageStorage::RSealedPage &sealedPage)
+                                                                  const ROOT::Internal::RSealedPage &sealedPage)
 {
    auto pageId = fPageId.fetch_add(1);
 
@@ -282,7 +283,7 @@ ROOT::Experimental::Internal::RPageSinkDaos::CommitSealedPageImpl(ROOT::Descript
 }
 
 std::vector<ROOT::RNTupleLocator>
-ROOT::Experimental::Internal::RPageSinkDaos::CommitSealedPageVImpl(std::span<RPageStorage::RSealedPageGroup> ranges,
+ROOT::Experimental::Internal::RPageSinkDaos::CommitSealedPageVImpl(std::span<ROOT::Internal::RSealedPageGroup> ranges,
                                                                    const std::vector<bool> &mask)
 {
    RDaosContainer::MultiObjectRWOperation_t writeRequests;
@@ -295,7 +296,7 @@ ROOT::Experimental::Internal::RPageSinkDaos::CommitSealedPageVImpl(std::span<RPa
    /// Aggregate batch of requests by object ID and distribution key, determined by the ntuple-DAOS mapping
    for (auto &range : ranges) {
       for (auto sealedPageIt = range.fFirst; sealedPageIt != range.fLast; ++sealedPageIt) {
-         const RPageStorage::RSealedPage &s = *sealedPageIt;
+         const ROOT::Internal::RSealedPage &s = *sealedPageIt;
 
          const auto pageId = fPageId.fetch_add(1);
 
@@ -430,10 +431,10 @@ void ROOT::Experimental::Internal::RPageSourceDaos::LoadStructureImpl()
 {
    RDaosContainerNTupleLocator ntupleLocator;
    std::tie(ntupleLocator, fDescriptorBuilder) =
-      RDaosContainerNTupleLocator::LocateNTuple(*fDaosContainer, fNTupleName);
+      RDaosContainerNTupleLocator::LocateNTuple(*fDaosContainer, GetNTupleName());
    if (!ntupleLocator.IsValid()) {
       throw ROOT::RException(
-         R__FAIL("LoadStructureImpl: requested ntuple '" + fNTupleName + "' is not present in DAOS container."));
+         R__FAIL("LoadStructureImpl: requested ntuple '" + GetNTupleName() + "' is not present in DAOS container."));
    }
    fAnchor = *ntupleLocator.fAnchor;
    fNTupleIndex = ntupleLocator.GetIndex();
@@ -471,9 +472,10 @@ ROOT::RNTupleDescriptor ROOT::Experimental::Internal::RPageSourceDaos::AttachImp
    RNTupleDecompressor::Unzip(fStructureBuffer.fPtrFooter, fAnchor.fNBytesFooter, fAnchor.fLenFooter, unzipBuf);
    RNTupleSerializer::DeserializeFooter(unzipBuf, fAnchor.fLenFooter, fDescriptorBuilder);
 
-   if (fDescriptorBuilder.GetDescriptor().GetName() != fNTupleName) {
+   if (fDescriptorBuilder.GetDescriptor().GetName() != GetNTupleName()) {
       // Hash already taken by a differently-named ntuple.
-      throw ROOT::RException(R__FAIL("LocateNTuple: ntuple name '" + fNTupleName + "' unavailable in this container."));
+      throw ROOT::RException(
+         R__FAIL("LocateNTuple: ntuple name '" + GetNTupleName() + "' unavailable in this container."));
    }
 
    return fDescriptorBuilder.MoveDescriptor();
@@ -494,7 +496,7 @@ std::string ROOT::Experimental::Internal::RPageSourceDaos::GetObjectClass() cons
 }
 
 void ROOT::Experimental::Internal::RPageSourceDaos::LoadSealedPageImpl(const RNTupleLocator &locator,
-                                                                       RSealedPage &sealedPage)
+                                                                       ROOT::Internal::RSealedPage &sealedPage)
 {
    std::lock_guard lockGuard(fContainerLock);
    RDaosKey daosKey = GetPageDaosKey(fNTupleIndex, locator.GetPosition<RNTupleLocatorObject64>().GetLocation());
@@ -504,7 +506,7 @@ void ROOT::Experimental::Internal::RPageSourceDaos::LoadSealedPageImpl(const RNT
 
 std::unique_ptr<ROOT::Internal::RPageSource> ROOT::Experimental::Internal::RPageSourceDaos::CloneImpl() const
 {
-   auto clone = std::make_unique<RPageSourceDaos>(fNTupleName, fURI, fOptions);
+   auto clone = std::make_unique<RPageSourceDaos>(GetNTupleName(), fURI, fOptions);
    clone->fAnchor = fAnchor;
    clone->fNTupleIndex = fNTupleIndex;
    if (!fAnchor.fObjClass.empty())
@@ -541,7 +543,8 @@ ROOT::Experimental::Internal::RPageSourceDaos::LoadClusters(std::span<RCluster::
              const ROOT::RClusterDescriptor::RPageInfo &pageInfo) {
             const auto &pageLocator = pageInfo.GetLocator();
             const auto pageId = pageLocator.GetPosition<RNTupleLocatorObject64>().GetLocation();
-            const auto pageBufferSize = pageLocator.GetNBytesOnStorage() + pageInfo.HasChecksum() * kNBytesPageChecksum;
+            const auto pageBufferSize = pageLocator.GetNBytesOnStorage() +
+                                        pageInfo.HasChecksum() * ROOT::Internal::RSealedPage::kNBytesPageChecksum;
             onDiskPages.emplace_back(RDaosSealedPageLocator{clusterId, physicalColumnId, pageNo, pageId,
                                                             pageLocator.GetNBytesOnStorage(), pageBufferSize});
 

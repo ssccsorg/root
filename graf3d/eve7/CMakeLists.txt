@@ -44,6 +44,7 @@ set(ROOTEVE_HEADERS
   ROOT/REveGeoTopNode.hxx
   ROOT/REveGluTess.hxx
   ROOT/REveJetCone.hxx
+  ROOT/REveJson.hxx
   ROOT/REveLine.hxx
   ROOT/REveLogo.hxx
   ROOT/REveManager.hxx
@@ -71,6 +72,7 @@ set(ROOTEVE_HEADERS
   ROOT/REveTrack.hxx
   ROOT/REveTrackProjected.hxx
   ROOT/REveTrackPropagator.hxx
+  ROOT/REveTrackSet.hxx
   ROOT/REveTrans.hxx
   ROOT/REveTreeTools.hxx
   ROOT/REveTypes.hxx
@@ -80,12 +82,14 @@ set(ROOTEVE_HEADERS
   ROOT/REveVector.hxx
   ROOT/REveViewContext.hxx
   ROOT/REveViewer.hxx
+  ROOT/REveZLinesData.hxx
 )
 
 ROOT_STANDARD_LIBRARY_PACKAGE(ROOTEve
   HEADERS
     ${ROOTEVE_HEADERS}
   SOURCES
+    src/REveAssetDir.cxx
     src/REveChunkManager.cxx
     src/REveBox.cxx
     src/REveBoxSet.cxx
@@ -106,6 +110,7 @@ ROOT_STANDARD_LIBRARY_PACKAGE(ROOTEve
     src/REveGeoTopNode.cxx
     src/REveGluTess.cxx
     src/REveJetCone.cxx
+    src/REveJson.cxx
     src/REveEllipsoid.cxx
     src/REveLine.cxx
     src/REveLogo.cxx
@@ -133,6 +138,7 @@ ROOT_STANDARD_LIBRARY_PACKAGE(ROOTEve
     src/REveTrack.cxx
     src/REveTrackProjected.cxx
     src/REveTrackPropagator.cxx
+    src/REveTrackSet.cxx
     src/REveTrans.cxx
     src/REveTreeTools.cxx
     src/REveTypes.cxx
@@ -142,6 +148,7 @@ ROOT_STANDARD_LIBRARY_PACKAGE(ROOTEve
     src/REveCamera.cxx
     src/REveVSD.cxx
     src/REveVSDStructs.cxx
+    src/REveZLinesData.cxx
   DEPENDENCIES
     Core
     Geom
@@ -169,7 +176,13 @@ target_sources(ROOTEve
     inc/LinkDef.h
   )
 
-target_link_libraries(ROOTEve PUBLIC nlohmann_json::nlohmann_json)
+# REveJson writes floats and doubles with std::to_chars where the standard
+# library has it for them: GCC 11 and later, libc++ for macOS 13.3 and later.
+CHECK_CXX_SOURCE_COMPILES("#include <charconv>
+int main() { char buf[32]; std::to_chars(buf, buf + 32, 1.5f); std::to_chars(buf, buf + 32, 1.5); return 0; }" found_float_to_chars)
+if(found_float_to_chars)
+  target_compile_definitions(ROOTEve PRIVATE R__REVE_HAS_FLOAT_TO_CHARS)
+endif()
 
 if (APPLE AND NOT builtin_glu)
   set_source_files_properties(src/REveGluTess.cxx PROPERTIES COMPILE_DEFINITIONS "GL_SILENCE_DEPRECATION")

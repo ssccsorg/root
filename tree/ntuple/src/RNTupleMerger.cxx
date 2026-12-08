@@ -27,7 +27,9 @@
 #include <ROOT/RNTupleSerialize.hxx>
 #include <ROOT/RNTupleZip.hxx>
 #include <ROOT/RColumnElementBase.hxx>
+#include <ROOT/RNTupleAttrReading.hxx>
 #include <ROOT/RNTupleAttrUtils.hxx>
+#include <ROOT/RSealedPage.hxx>
 #include <TROOT.h>
 #include <TFileMergeInfo.h>
 #include <TFile.h>
@@ -48,7 +50,6 @@ using ROOT::Internal::RNTupleSerializer;
 using ROOT::Internal::RPageSink;
 using ROOT::Internal::RPageSource;
 using ROOT::Internal::RPageSourceFile;
-using ROOT::Internal::RPageStorage;
 
 using namespace ROOT::Internal;
 
@@ -280,7 +281,7 @@ namespace {
 struct RChangeCompressionFunc {
    const RColumnElementBase &fSrcColElement;
    std::uint32_t fCompressionSettings;
-   RPageStorage::RSealedPage &fSealedPage;
+   RSealedPage &fSealedPage;
    ROOT::Internal::RPageAllocator &fPageAlloc;
    std::byte *fBuffer;
    std::size_t fBufSize;
@@ -394,8 +395,8 @@ struct RColumnMergeInfo {
 struct RSealedPageMergeData {
    // We use a std::deque so that references to the contained SealedPageSequence_t, and its iterators, are
    // never invalidated.
-   std::deque<RPageStorage::SealedPageSequence_t> fPagesV;
-   std::vector<RPageStorage::RSealedPageGroup> fGroups;
+   std::deque<SealedPageSequence_t> fPagesV;
+   std::vector<RSealedPageGroup> fGroups;
    std::vector<std::unique_ptr<std::byte[]>> fBuffers;
 };
 
@@ -1031,43 +1032,140 @@ public:
    [[nodiscard]] virtual ROOT::RResult<void> MergeSource(RPageSource &source, RDescriptorsComparison &descCmp) = 0;
 
    // Invoked at the end of the whole process, just before committing the dataset
-   virtual void BeforeCommit() = 0;
+   [[nodiscard]] virtual ROOT::RResult<void> BeforeCommit() = 0;
 };
+} // namespace
 
+namespace ROOT::Internal {
+
+// NOTE: Must be in ROOT::Internal to befriend REntry
 /// Merge Actions used internally to merge attributes.
-class RNTupleAttrMergeActions final : public RNTupleMergeActions {
+/// These may in turn call user-defined actions that implement the similarly-named interface RNTupleAttrMergeActions.
+class RNTupleAttrMergeActionsDefault final : public RNTupleMergeActions {
    /// How much do we need to shift the _rangeStart field by. This changes on each new source (and is equal to the
    /// total number of entries committed at the end of the previous source).
    ROOT::NTupleSize_t fAttrEntryStartOffset = 0;
    const RNTupleMergeStrategy &fParentStrategy;
    std::shared_ptr<ROOT::NTupleSize_t> fRangeStartPtr;
+   std::shared_ptr<ROOT::NTupleSize_t> fRangeLenPtr;
+   std::unique_ptr<RNTupleAttrMergeActions> fUserActions;
+   std::unique_ptr<ROOT::RNTupleModel> fUserModel;
+   std::unique_ptr<ROOT::REntry> fScopedEntry;
+   ROOT::NTupleSize_t fLatestEntryLoaded = std::numeric_limits<ROOT::NTupleSize_t>::max();
 
-public:
-   RNTupleAttrMergeActions(const RNTupleMergeStrategy &parentStrategy, ROOT::NTupleSize_t initialStartOffset)
-      : fAttrEntryStartOffset(initialStartOffset), fParentStrategy(parentStrategy)
+   using UserAction_t = ENTupleMergeActionResult (RNTupleAttrMergeActions::*)(ROOT::REntry &, ROOT::RNTupleAttrRange &,
+                                                                              const RNTupleMergeActionContext &);
+
+   ENTupleMergeActionResult CallUserAction(UserAction_t method, const RNTupleMergeActionContext &ctx)
    {
+      auto range = RNTupleAttrRange::FromStartLength(*fRangeStartPtr, *fRangeLenPtr);
+      const auto result = ((*fUserActions).*method)(*fScopedEntry, range, ctx);
+      // Validate the user-given range.
+      // We don't need to check end >= start because that's already checked by the RNTupleAttrRange class itself.
+      if (range.GetEnd() > fParentStrategy.GetNDstEntries()) {
+         std::stringstream ss;
+         ss << "output range is invalid: [" << range.GetStart() << ", " << range.GetEnd() << ") out of "
+            << fParentStrategy.GetNDstEntries() << " entries";
+         throw ROOT::RException(R__FAIL(ss.str()));
+      }
+      *fRangeStartPtr = range.GetStart();
+      *fRangeLenPtr = range.GetLength();
+      return result;
    }
 
-   ENTupleMergeActionResult OnFill(ROOT::REntry &entry, const RNTupleMergeActionContext &) final
+   void InitSource(ROOT::REntry &metaEntry, const RNTupleMergeActionContext &ctx)
    {
       using namespace ROOT::Internal::RNTupleAttributes;
 
-      // Cache pointer per source
-      if (!fRangeStartPtr)
-         fRangeStartPtr = entry.GetPtr<ROOT::NTupleSize_t>(kMetaFieldNames[kMetaFieldIndex_RangeStart]);
+      fRangeStartPtr = metaEntry.GetPtr<ROOT::NTupleSize_t>(kMetaFieldNames[kMetaFieldIndex_RangeStart]);
+      fRangeLenPtr = metaEntry.GetPtr<ROOT::NTupleSize_t>(kMetaFieldNames[kMetaFieldIndex_RangeLen]);
 
-      // Shift _rangeStart field by the number of main entries we already written in the destination
-      *fRangeStartPtr += fAttrEntryStartOffset;
-      return ENTupleMergeActionResult::kEmit;
+      // Reconstruct user model from the meta-model
+      fUserModel = ROOT::RNTupleModel::CreateBare();
+      const auto &subfields = ROOT::Internal::GetFieldZeroOfModel(*ctx.fDstModel).GetMutableSubfields();
+      const auto &userRootField = subfields[kMetaFieldIndex_UserData];
+      const auto &userFields = userRootField->GetMutableSubfields();
+      for (const auto &field : userFields) {
+         fUserModel->AddField(field->Clone(field->GetFieldName()));
+      }
+      fUserModel->Freeze();
+      fScopedEntry = fUserModel->CreateBareEntry();
+      const auto userDataValues =
+         metaEntry.fValues[kMetaFieldIndex_UserData].GetField().SplitValue(metaEntry.fValues[kMetaFieldIndex_UserData]);
+      assert(userDataValues.size() == userFields.size());
+      for (auto i = 0u; i < userFields.size(); ++i) {
+         const auto &metaPtr = userDataValues[i].GetPtr<void>();
+         fScopedEntry->BindValue(userFields[i]->GetFieldName(), metaPtr);
+      }
    }
 
-   ENTupleMergeActionResult OnSourceEnd(ROOT::REntry &, const RNTupleMergeActionContext &) final
+public:
+   RNTupleAttrMergeActionsDefault(const RNTupleMergeStrategy &parentStrategy, ROOT::NTupleSize_t initialStartOffset,
+                                  std::unique_ptr<RNTupleAttrMergeActions> userActions)
+      : fAttrEntryStartOffset(initialStartOffset), fParentStrategy(parentStrategy), fUserActions(std::move(userActions))
    {
+   }
+
+   void OnSourceBegin(ROOT::REntry &, const RNTupleMergeActionContext &) final
+   {
+      // Reset pointers to force them to be re-cached for this source.
+      // We don't do this in OnSourceEnd because we need to preserve the last source's pointers for BeforeCommit.
+      fRangeStartPtr = nullptr;
+      fRangeLenPtr = nullptr;
+      fLatestEntryLoaded = std::numeric_limits<ROOT::NTupleSize_t>::max();
+   }
+
+   ENTupleMergeActionResult OnFill(ROOT::REntry &metaEntry, const RNTupleMergeActionContext &ctx) final
+   {
+      // Initialize the pointers for this source.
+      // We can't do it in OnSourceBegin because the entry might be recreated before OnFill if the model is extended.
+      if (!fRangeStartPtr)
+         InitSource(metaEntry, ctx);
+
+      // Shift _rangeStart field by the number of main entries we already written in the destination.
+      // The `if` is here to guard against being invoked multiple times per entry due to kEmitMulti.
+      if (ctx.fSourceEntryIndex != fLatestEntryLoaded) {
+         *fRangeStartPtr += fAttrEntryStartOffset;
+         fLatestEntryLoaded = ctx.fSourceEntryIndex;
+      }
+
+      auto result = ENTupleMergeActionResult::kEmit;
+      if (fUserActions)
+         result = CallUserAction(&RNTupleAttrMergeActions::OnFill, ctx);
+
+      return result;
+   }
+
+   ENTupleMergeActionResult OnSourceEnd(ROOT::REntry &metaEntry, const RNTupleMergeActionContext &ctx) final
+   {
+      // We might not have initialized this source yet if it had no entries. In that case, do it now.
+      if (!fRangeStartPtr)
+         InitSource(metaEntry, ctx);
+
+      auto result = ENTupleMergeActionResult::kDrop;
+      if (fUserActions)
+         result = CallUserAction(&RNTupleAttrMergeActions::OnSourceEnd, ctx);
+
       fAttrEntryStartOffset = fParentStrategy.GetNDstEntries();
-      fRangeStartPtr = nullptr; // invalidate cached ptr every time we switch source
-      return ENTupleMergeActionResult::kDrop;
+
+      return result;
+   }
+
+   ENTupleMergeActionResult BeforeCommit(ROOT::REntry &, const RNTupleMergeActionContext &ctx) final
+   {
+      // This should have been initialized in OnSourceEnd
+      assert(fRangeStartPtr && fRangeLenPtr);
+
+      auto result = ENTupleMergeActionResult::kDrop;
+      if (fUserActions)
+         result = CallUserAction(&RNTupleAttrMergeActions::BeforeCommit, ctx);
+
+      return result;
    }
 };
+} // namespace ROOT::Internal
+
+namespace {
 
 // =========================================================================================
 //
@@ -1126,7 +1224,7 @@ public:
    {
       // Since with default merging we always commit clusters at source boundary, we can simply rely on
       // the sink's internal counter.
-      return fDestination.GetNEntries();
+      return fDestination.GetNCommittedEntries();
    }
 
    void InitSource(RPageSource &source) final
@@ -1150,7 +1248,7 @@ public:
       return res;
    }
 
-   void BeforeCommit() final {}
+   [[nodiscard]] ROOT::RResult<void> BeforeCommit() final { return ROOT::RResult<void>::Success(); }
 
    [[nodiscard]] ROOT::RResult<void> MergeSource(RPageSource &source, RDescriptorsComparison &descCmp) final;
 };
@@ -1269,6 +1367,21 @@ RColumnInfoGroup RNTupleMergeStrategyDefault::GatherColumnInfos(const RDescripto
    return res;
 }
 
+// Collection and variant children have no default elements for a missing entry.
+static std::uint64_t GetElementsPerEntry(const ROOT::RFieldDescriptor &field, const ROOT::RNTupleDescriptor &descriptor)
+{
+   auto nElements = std::max<std::uint64_t>(field.GetNRepetitions(), 1);
+   for (auto parentId = field.GetParentId(); parentId != ROOT::kInvalidDescriptorId;) {
+      const auto &parent = descriptor.GetFieldDescriptor(parentId);
+      if (parent.GetStructure() == ROOT::ENTupleStructure::kCollection ||
+          parent.GetStructure() == ROOT::ENTupleStructure::kVariant)
+         return 0;
+      nElements *= std::max<std::uint64_t>(parent.GetNRepetitions(), 1);
+      parentId = parent.GetParentId();
+   }
+   return nElements;
+}
+
 // Generates default (zero) values for the given columns
 ROOT::RResult<void> RNTupleMergeStrategyDefault::GenerateZeroPagesForColumns(size_t nEntriesToGenerate,
                                                                              std::span<const RColumnMergeInfo> columns,
@@ -1285,21 +1398,8 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::GenerateZeroPagesForColumns(siz
       if (field->GetLogicalColumnIds()[0] != column.fInputId)
          continue;
 
-      // Check if this column is a child of a Collection or a Variant. If so, it has no data
-      // and can be skipped.
-      bool skipColumn = false;
-      auto nRepetitions = std::max<std::uint64_t>(field->GetNRepetitions(), 1);
-      for (auto parentId = field->GetParentId(); parentId != ROOT::kInvalidDescriptorId;) {
-         const ROOT::RFieldDescriptor &parent = column.fParentNTupleDescriptor->GetFieldDescriptor(parentId);
-         if (parent.GetStructure() == ROOT::ENTupleStructure::kCollection ||
-             parent.GetStructure() == ROOT::ENTupleStructure::kVariant) {
-            skipColumn = true;
-            break;
-         }
-         nRepetitions *= std::max<std::uint64_t>(parent.GetNRepetitions(), 1);
-         parentId = parent.GetParentId();
-      }
-      if (skipColumn)
+      const auto nElementsPerEntry = GetElementsPerEntry(*field, *column.fParentNTupleDescriptor);
+      if (!nElementsPerEntry)
          continue;
 
       const auto structure = field->GetStructure();
@@ -1316,35 +1416,37 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::GenerateZeroPagesForColumns(siz
                 structure == ROOT::ENTupleStructure::kPlain);
 
       const auto &columnDesc = fDstDescriptor.GetColumnDescriptor(column.fOutputId);
-      const auto colElement = RColumnElementBase::Generate(columnDesc);
-      const auto nElements = nEntriesToGenerate * nRepetitions;
-      const auto nBytesOnStorage = colElement->GetPackedSize(nElements);
-      // TODO(gparolini): make this configurable
-      constexpr auto kPageSizeLimit = 256 * 1024;
-      // TODO(gparolini): consider coalescing the last page if its size is less than some threshold
-      const size_t nPages = nBytesOnStorage / kPageSizeLimit + !!(nBytesOnStorage % kPageSizeLimit);
-      for (size_t i = 0; i < nPages; ++i) {
-         const auto pageSize = (i < nPages - 1) ? kPageSizeLimit : nBytesOnStorage - kPageSizeLimit * (nPages - 1);
-         const auto checksumSize = RPageStorage::kNBytesPageChecksum;
-         const auto bufSize = pageSize + checksumSize;
-         assert(pageSize % colElement->GetSize() == 0);
-         const auto nElementsPerPage = pageSize / colElement->GetSize();
-         auto page = fPageAlloc->NewPage(colElement->GetSize(), nElementsPerPage);
-         page.GrowUnchecked(nElementsPerPage);
-         memset(page.GetBuffer(), 0, page.GetNBytes());
+      try {
+         const auto colElement = RColumnElementBase::Generate(columnDesc);
+         const auto nElements = nEntriesToGenerate * nElementsPerEntry;
+         // TODO(gparolini): make this configurable
+         constexpr auto kPageSizeLimit = 256 * 1024;
+         const auto maxElementsPerPage = std::max<std::size_t>(kPageSizeLimit * 8 / colElement->GetBitsOnStorage(), 1);
+         // TODO(gparolini): consider coalescing the last page if its size is less than some threshold
+         for (std::size_t nRemaining = nElements; nRemaining > 0;) {
+            const auto nElementsPerPage = std::min(nRemaining, maxElementsPerPage);
+            const auto bufSize = colElement->GetPackedSize(nElementsPerPage) + RSealedPage::kNBytesPageChecksum;
+            auto page = fPageAlloc->NewPage(colElement->GetSize(), nElementsPerPage);
+            page.GrowUnchecked(nElementsPerPage);
+            memset(page.GetBuffer(), 0, page.GetNBytes());
 
-         auto &buffer = sealedPageData.fBuffers.emplace_back(new std::byte[bufSize]);
-         RPageSink::RSealPageConfig sealConf;
-         sealConf.fElement = colElement.get();
-         sealConf.fPage = &page;
-         sealConf.fBuffer = buffer.get();
-         sealConf.fCompressionSettings = fMergeOpts.fCompressionSettings.value();
-         sealConf.fWriteChecksum = fDestination.GetWriteOptions().GetEnablePageChecksums();
-         auto sealedPage = RPageSink::SealPage(sealConf);
+            auto &buffer = sealedPageData.fBuffers.emplace_back(new std::byte[bufSize]);
+            RPageSink::RSealPageConfig sealConf;
+            sealConf.fElement = colElement.get();
+            sealConf.fPage = &page;
+            sealConf.fBuffer = buffer.get();
+            sealConf.fCompressionSettings = fMergeOpts.fCompressionSettings.value();
+            sealConf.fWriteChecksum = fDestination.GetWriteOptions().GetEnablePageChecksums();
+            auto sealedPage = RPageSink::SealPage(sealConf);
 
-         sealedPageData.fPagesV.push_back({sealedPage});
-         sealedPageData.fGroups.emplace_back(column.fOutputId, sealedPageData.fPagesV.back().cbegin(),
-                                             sealedPageData.fPagesV.back().cend());
+            sealedPageData.fPagesV.push_back({sealedPage});
+            sealedPageData.fGroups.emplace_back(column.fOutputId, sealedPageData.fPagesV.back().cbegin(),
+                                                sealedPageData.fPagesV.back().cend());
+            nRemaining -= nElementsPerPage;
+         }
+      } catch (const ROOT::RException &ex) {
+         return R__FAIL("cannot generate default values for field `" +
+                        column.fParentNTupleDescriptor->GetQualifiedFieldName(field->GetId()) + "`: " + ex.what());
       }
    }
    return ROOT::RResult<void>::Success();
@@ -1384,7 +1486,7 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeCommonColumns(ROOT::Intern
       // Now get the pages for this column in this cluster
       const auto &pages = clusterDesc.GetPageRange(columnId);
 
-      RPageStorage::SealedPageSequence_t sealedPages;
+      SealedPageSequence_t sealedPages;
       sealedPages.resize(pages.GetPageInfos().size());
 
       // Each column range potentially has a distinct compression settings
@@ -1419,11 +1521,15 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeCommonColumns(ROOT::Intern
       // As an optimization, we don't do this for the first source (since we can rely on the FirstElementIndex and
       // deferred column mechanism in that case).
       // TODO: also avoid doing this if we added no real page of this column to the destination yet.
-      if (columnDesc.GetFirstElementIndex() > clusterDesc.GetFirstEntryIndex() && fDestination.GetNEntries() > 0) {
-         const auto nMissingEntries = columnDesc.GetFirstElementIndex() - clusterDesc.GetFirstEntryIndex();
-         auto res = GenerateZeroPagesForColumns(nMissingEntries, {&column, 1}, sealedPageData);
-         if (!res)
-            return R__FORWARD_ERROR(res);
+      if (const auto nElementsPerEntry =
+             GetElementsPerEntry(*column.fParentFieldDescriptor, *column.fParentNTupleDescriptor)) {
+         const auto firstEntry = columnDesc.GetFirstElementIndex() / nElementsPerEntry;
+         if (firstEntry > clusterDesc.GetFirstEntryIndex() && fDestination.GetNCommittedEntries() > 0) {
+            const auto nMissingEntries = firstEntry - clusterDesc.GetFirstEntryIndex();
+            auto res = GenerateZeroPagesForColumns(nMissingEntries, {&column, 1}, sealedPageData);
+            if (!res)
+               return R__FORWARD_ERROR(res);
+         }
       }
 
       // Loop over the pages
@@ -1442,8 +1548,8 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeCommonColumns(ROOT::Intern
             const_cast<ROOT::RNTupleWriteOptions &>(fDestination.GetWriteOptions()).SetEnableSamePageMerging(false);
          }
 
-         const auto checksumSize = pageInfo.HasChecksum() * RPageStorage::kNBytesPageChecksum;
-         RPageStorage::RSealedPage &sealedPage = sealedPages[pageIdx];
+         const auto checksumSize = pageInfo.HasChecksum() * RSealedPage::kNBytesPageChecksum;
+         RSealedPage &sealedPage = sealedPages[pageIdx];
          sealedPage.SetNElements(pageInfo.GetNElements());
          sealedPage.SetHasChecksum(pageInfo.HasChecksum());
          sealedPage.SetBufferSize(pageInfo.GetLocator().GetNBytesOnStorage() + checksumSize);
@@ -1512,7 +1618,6 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeSourceClusters(RPageSource
       // Note that some suppressed columns may not be in commonColumns because they might not appear at all in the
       // current source.
       FieldCollectionMap_t<ROOT::DescriptorId_t> columnsInCluster;
-      using ColumnHandle_t = ROOT::Internal::RPageStorage::ColumnHandle_t;
 
       // NOTE: `commonColumns` contains all columns that appear *somewhere* both in the src and in the dst.
       // Just because a column is in `commonColumns` it doesn't mean that each cluster in the source contains
@@ -1535,7 +1640,7 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeSourceClusters(RPageSource
                commonColumnSet.emplace(column.fInputId);
                return true;
             }
-            fDestination.CommitSuppressedColumn(ColumnHandle_t{column.fOutputId});
+            fDestination.CommitSuppressedColumn(column.fOutputId);
          }
          return false;
       });
@@ -1561,7 +1666,7 @@ ROOT::RResult<void> RNTupleMergeStrategyDefault::MergeSourceClusters(RPageSource
             assert(colIt != fColumnIdMap.end());
             const auto colOutId = colIt->second.fColumnId;
             if (std::find(columnIds.begin(), columnIds.end(), colOutId) == columnIds.end()) {
-               fDestination.CommitSuppressedColumn(ColumnHandle_t{colOutId});
+               fDestination.CommitSuppressedColumn(colOutId);
             }
          }
       }
@@ -1693,6 +1798,8 @@ public:
          fDestination.Init(*fDstModel);
          fDstEntry = fDstModel->CreateEntry();
       }
+      fMergeContext.fDstModel = fDstModel.get();
+      fActions->OnSourceBegin(*fDstEntry, fMergeContext);
    }
 
    [[nodiscard]] ROOT::RResult<void> ExtendDestinationModel(RDescriptorsComparison &descCmp) final
@@ -1708,22 +1815,30 @@ public:
 
    [[nodiscard]] ROOT::RResult<void> MergeSource(RPageSource &source, RDescriptorsComparison &descCmp) final;
 
-   void BeforeCommit() final
+   [[nodiscard]] ROOT::RResult<void> BeforeCommit() final
    {
       while (true) {
-         auto res = fActions->BeforeCommit(*fDstEntry, fMergeContext);
-         if (res == ENTupleMergeActionResult::kDrop)
-            break;
-         fMergeContext.fDestinationEntryIndex += 1;
-         fDstEntry->Append();
-         if (res == ENTupleMergeActionResult::kEmit)
-            break;
+         try {
+            auto res = fActions->BeforeCommit(*fDstEntry, fMergeContext);
+            if (res == ENTupleMergeActionResult::kDrop)
+               break;
+            fMergeContext.fDestinationEntryIndex += 1;
+            fDstEntry->Append();
+            if (res == ENTupleMergeActionResult::kEmit)
+               break;
+         } catch (const ROOT::RException &ex) {
+            return R__FAIL(ex.what());
+         }
       }
 
       // TODO: this should happen more often than once at the end and it should depend on the target cluster size...
       if (fMergeContext.fDestinationEntryIndex > 0) {
+         for (auto &field : ROOT::Internal::GetFieldZeroOfModel(*fDstModel)) {
+            ROOT::Internal::CallFlushColumnsOnField(field);
+         }
          fDestination.CommitCluster(fMergeContext.fDestinationEntryIndex);
       }
+      return ROOT::RResult<void>::Success();
    }
 };
 } // namespace ROOT::Internal
@@ -1809,24 +1924,32 @@ ROOT::RResult<void> RNTupleMergeStrategySlow::MergeSource(RPageSource &source, R
       srcEntry->Read(idx);
       fMergeContext.fSourceEntryIndex = idx;
       while (true) {
-         auto res = fActions->OnFill(*fDstEntry, fMergeContext);
+         try {
+            auto res = fActions->OnFill(*fDstEntry, fMergeContext);
+            if (res == ENTupleMergeActionResult::kDrop)
+               break;
+            fMergeContext.fDestinationEntryIndex += 1;
+            fDstEntry->Append();
+            if (res == ENTupleMergeActionResult::kEmit)
+               break;
+         } catch (const ROOT::RException &ex) {
+            return R__FAIL(ex.what());
+         }
+      }
+   }
+
+   while (true) {
+      try {
+         auto res = fActions->OnSourceEnd(*fDstEntry, fMergeContext);
          if (res == ENTupleMergeActionResult::kDrop)
             break;
          fMergeContext.fDestinationEntryIndex += 1;
          fDstEntry->Append();
          if (res == ENTupleMergeActionResult::kEmit)
             break;
+      } catch (const ROOT::RException &ex) {
+         return R__FAIL(ex.what());
       }
-   }
-
-   while (true) {
-      auto res = fActions->OnSourceEnd(*fDstEntry, fMergeContext);
-      if (res == ENTupleMergeActionResult::kDrop)
-         break;
-      fMergeContext.fDestinationEntryIndex += 1;
-      fDstEntry->Append();
-      if (res == ENTupleMergeActionResult::kEmit)
-         break;
    }
 
    if (fMergeContext.fDestinationEntryIndex > 0) {
@@ -1907,10 +2030,11 @@ ROOT::RResult<void> RNTupleMerger::Merge(std::span<RPageSource *> sources, const
 
       RAttrSetMergeData(std::unique_ptr<ROOT::Internal::RPagePersistentSink> attrSink,
                         const RNTupleMergeStrategy &parentStrategy, const RNTupleMergeOptions &mergeOpts,
-                        ROOT::NTupleSize_t initialStartOffset)
+                        ROOT::NTupleSize_t initialStartOffset, const RNTupleAttrMergeActionsFactory &userActionsFactory)
          : fSink(std::move(attrSink)),
            fStrategy(nullptr, *fSink, mergeOpts,
-                     std::make_unique<RNTupleAttrMergeActions>(parentStrategy, initialStartOffset))
+                     std::make_unique<RNTupleAttrMergeActionsDefault>(
+                        parentStrategy, initialStartOffset, userActionsFactory ? userActionsFactory() : nullptr))
       {
       }
    };
@@ -1995,8 +2119,11 @@ ROOT::RResult<void> RNTupleMerger::Merge(std::span<RPageSource *> sources, const
             auto sink =
                std::unique_ptr<ROOT::Internal::RPagePersistentSink>(static_cast<ROOT::Internal::RPagePersistentSink *>(
                   fDestination->CloneAsHidden(attrSetDesc.GetName(), sinkOpts).release()));
-            auto [insertedIt, inserted] =
-               attrSetsData.try_emplace(attrSetDesc.GetName(), std::move(sink), *strat, mergeOpts, prevNEntries);
+            // NOTE: userActionsFactory is only valid if the user called AddAttributeMergeActions for this attrSet.
+            // If it's invalid that's fine, it just means we won't execute any custom actions.
+            const auto &userActionsFactory = mergeOpts.fUserAttrMergeActions[attrSetDesc.GetName()];
+            auto [insertedIt, inserted] = attrSetsData.try_emplace(attrSetDesc.GetName(), std::move(sink), *strat,
+                                                                   mergeOpts, prevNEntries, userActionsFactory);
             assert(inserted);
             attrSetDataIt = insertedIt;
          }
@@ -2019,28 +2146,41 @@ ROOT::RResult<void> RNTupleMerger::Merge(std::span<RPageSource *> sources, const
 
          if (!descCmp.fExtraSrcFields.empty() || !descCmp.fExtraSrcSubfields.empty()) {
             auto edmRes = attrStrat.ExtendDestinationModel(descCmp);
-            if (!edmRes)
-               return R__FORWARD_ERROR(edmRes);
+            if (!edmRes) {
+               auto error = *edmRes.GetError();
+               error.AppendToMessage(std::string("while merging attribute set '") + attrSetDesc.GetName() + "'");
+               return error;
+            }
          }
 
          auto mergeSourceRes = attrStrat.MergeSource(*attrSource, descCmp);
-         if (!mergeSourceRes)
-            return R__FORWARD_ERROR(mergeSourceRes);
+         if (!mergeSourceRes) {
+            auto error = *mergeSourceRes.GetError();
+            error.AppendToMessage(std::string("while merging attribute set '") + attrSetDesc.GetName() + "'");
+            return error;
+         }
       }
    } // end loop over sources
 
    // Commit the output
    for (auto &[attrSetName, attrSetData] : attrSetsData) {
-      attrSetData.fStrategy.BeforeCommit();
+      auto res = attrSetData.fStrategy.BeforeCommit();
+      if (!res) {
+         auto error = *res.GetError();
+         error.AppendToMessage(std::string("while merging attribute set '") + attrSetName + "'");
+         return error;
+      }
       attrSetData.fSink->CommitClusterGroup();
       auto anchorLink = attrSetData.fSink->CommitDataset();
       fDestination->CommitAttributeSet(attrSetName, anchorLink);
    }
 
-   strat->BeforeCommit();
+   auto res = strat->BeforeCommit();
+   if (!res)
+      return res;
 
    // Commit the output
-   if (fDestination->GetNEntries() == 0)
+   if (fDestination->GetNCommittedEntries() == 0)
       R__LOG_WARNING(NTupleMergeLog()) << "Output RNTuple '" << fDestination->GetNTupleName() << "' has no entries.";
 
    fDestination->CommitClusterGroup();
@@ -2048,3 +2188,5 @@ ROOT::RResult<void> RNTupleMerger::Merge(std::span<RPageSource *> sources, const
 
    return RResult<void>::Success();
 }
+
+RNTupleMerger::~RNTupleMerger() = default;

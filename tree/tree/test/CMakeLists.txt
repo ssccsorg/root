@@ -38,6 +38,7 @@ ROOT_ADD_GTEST(entrylist_enter entrylist_enter.cxx LIBRARIES RIO Tree)
 ROOT_ADD_GTEST(entrylist_enterrange entrylist_enterrange.cxx LIBRARIES RIO Tree)
 ROOT_ADD_GTEST(friendinfo friendinfo.cxx LIBRARIES RIO Tree)
 ROOT_ADD_GTEST(testTTreeCompression TTreeCompression.cxx LIBRARIES RIO Tree MathCore)
+ROOT_ADD_GTEST(testTTreeCacheReadError TTreeCacheReadError.cxx LIBRARIES RIO Tree)
 ROOT_ADD_GTEST(tagma_record tagma_record.cxx LIBRARIES RIO Tree)
 ROOT_ADD_GTEST(tagma_schema tagma_schema.cxx LIBRARIES RIO Tree TreePlayer)
 ROOT_ADD_GTEST(tagma_variable tagma_variable.cxx LIBRARIES RIO Tree TreePlayer)
@@ -55,3 +56,9 @@ ROOT_GENERATE_DICTIONARY(EvolutionStruct ${CMAKE_CURRENT_SOURCE_DIR}/EvolutionSt
                          OPTIONS -inlineInputHeader
                          DEPENDENCIES RIO)
 
+ROOT_ADD_GTEST(testTBranchElementBranchCount TBranchElementBranchCount.cxx LIBRARIES RIO Tree TreePlayer)
+ROOT_GENERATE_DICTIONARY(BranchCountStruct ${CMAKE_CURRENT_SOURCE_DIR}/BranchCountStruct.h
+                         MODULE testTBranchElementBranchCount
+                         LINKDEF BranchCountStructLinkDef.h
+                         OPTIONS -inlineInputHeader
+                         DEPENDENCIES RIO)

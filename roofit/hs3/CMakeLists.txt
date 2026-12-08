@@ -9,6 +9,27 @@
 # @author Carsten Burgard, CERN
 ############################################################################
 
+# The RooFit-independent part is compiled as a separate object library, so we
+# don't accidentally include RooFit again without getting compiler errors.
+add_library(hs3cpp OBJECT
+  src/HS3Document.cxx
+  src/HS3Parser.cxx
+  src/HS3Upgrade.cxx
+  src/HS3Validate.cxx
+  src/HS3Variates.cxx
+  src/HS3Writer.cxx
+  src/JSONInterface.cxx
+)
+set_target_properties(hs3cpp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# JSONInterface.cxx writes doubles with std::to_chars where the standard library
+# has it for them: GCC 11 and later, libc++ for macOS 13.3 and later.
+CHECK_CXX_SOURCE_COMPILES("#include <charconv>
+int main() { char buf[32]; std::to_chars(buf, buf + 32, 1.5, std::chars_format::scientific); return 0; }" found_double_to_chars)
+if(found_double_to_chars)
+  target_compile_definitions(hs3cpp PRIVATE R__HS3_HAS_DOUBLE_TO_CHARS)
+endif()
+
 set (ROOFITHS3_HEADERS
   RooFit/Detail/JSONInterface.h
   RooFitHS3/JSONIO.h
@@ -19,12 +40,6 @@ ROOT_STANDARD_LIBRARY_PACKAGE(RooFitHS3
   HEADERS
     ${ROOFITHS3_HEADERS}
   SOURCES
-    src/HS3Document.cxx
-    src/HS3Parser.cxx
-    src/HS3Upgrade.cxx
-    src/HS3Validate.cxx
-    src/HS3Writer.cxx
-    src/JSONInterface.cxx
     src/JSONIO.cxx
     src/RooJSONFactoryWSTool.cxx
     src/JSONFactories_RooFitCore.cxx
@@ -37,9 +52,7 @@ ROOT_STANDARD_LIBRARY_PACKAGE(RooFitHS3
     RooFit
     RooFitCore
 )
-
-
-target_link_libraries(RooFitHS3 PRIVATE nlohmann_json::nlohmann_json)
+target_sources(RooFitHS3 PRIVATE $<TARGET_OBJECTS:hs3cpp>)
 
 set(RELATIVE_INC_HEADERS ${ROOFITHS3_HEADERS})
 list(TRANSFORM RELATIVE_INC_HEADERS PREPEND inc/)
@@ -57,7 +70,6 @@ target_sources(
         src/HS3Schema.h
         src/JSONIOUtils.h
         src/JSONReadRecorder.h
-        src/static_execute.h
 )
 
 ROOT_ADD_TEST_SUBDIRECTORY(test)

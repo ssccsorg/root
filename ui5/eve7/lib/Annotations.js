@@ -385,6 +385,23 @@ sap.ui.define([], function() {
          const oy = 1.0 - (sy + (lower_half ? -gap : gap)) / H;
          t.setOffset([ox, oy]);
 
+         // A box wider or taller than the room on its side of the cursor is
+         // moved back onto the canvas, a few pixels from the edge. A box larger
+         // than the canvas keeps its top-left corner in view. The margin also
+         // covers the frame, which lies outside the rectangle reported.
+         const r = t.getScreenRect(W / H);
+         if (r) {
+            const mx = 4 * px / W, my = 4 * px / H;
+            const l = Math.min(r.x0, r.x1), rt = Math.max(r.x0, r.x1);
+            const b = Math.min(r.y0, r.y1), tp = Math.max(r.y0, r.y1);
+            let dx = 0, dy = 0;
+            if (rt + mx > 1) dx = 1 - mx - rt;
+            if (l + dx < mx) dx = mx - l;
+            if (b + dy < my) dy = my - b;
+            if (tp + dy + my > 1) dy = 1 - my - tp;
+            if (dx !== 0 || dy !== 0) t.setOffset([ox + dx, oy + dy]);
+         }
+
          t.visible = true;
          this.viewer.request_render();
       }
@@ -393,6 +410,12 @@ sap.ui.define([], function() {
        * by GlViewerRCore.remoteToolTip() with the tooltip that REveSelection
        * streams in the highlight record, which carries no position. */
       updateText(text) {
+         // A tooltip still waiting for its font takes the new text when it
+         // appears.
+         if (this._pending) {
+            this._pending.text = text;
+            return;
+         }
          if (!this._last) return;
          this.showTooltip(text, this._last.x, this._last.y);
       }
@@ -540,7 +563,6 @@ sap.ui.define([], function() {
          const m = new RC.MeshBasicMaterial();
          m.color = this.owner.viewer.fgCol;
          m.diffuse = this.owner.viewer.fgCol;
-         m.lights = false;
          m.depthTest = false;
          // Both faces: the quad's winding follows the line direction, so it
          // flips as the annotation moves around its anchor.
@@ -765,9 +787,9 @@ sap.ui.define([], function() {
          row.appendChild(button("Save", "Ctrl-Enter", true));
 
          ta.addEventListener('keydown', (e) => {
-            // Every key is stopped here. The viewer keeps a window-level keydown
-            // handler in which bare t, e and r rescale line widths, so typing any
-            // of the three into the editor would also rescale the scene.
+            // Every key is stopped here, so no window-level keydown handler
+            // acts on what is typed into the editor. The camera controls keep
+            // one, in which the arrow keys pan.
             e.stopPropagation();
             // Esc discards and Ctrl/Cmd-Enter saves. Plain Enter is a newline.
             if (e.key === "Escape") { e.preventDefault(); close(false); }

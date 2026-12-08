@@ -20,11 +20,18 @@ The following people have contributed to this new version:
 * The `RooFit::BatchMode` command argument has been removed, use `RooFit::EvalBackend` instead.
 * The legacy evaluation backend of RooFit was deprecated in ROOT 6.42 and is now removed. See the RooFit section below for details.
 * The `RooTrace` class was untested and is now removed. For memory debugging, please use general-purpose tools such as AddressSanitizer or Valgrind instead.
+* The `RooLinkedListElem` class is removed. It was an implementation detail of `RooLinkedList`, which now stores its elements in a `std::vector`.
+* The `RooFit::MultiProcess::HeatmapAnalyzer` class is removed without deprecation period. It visualized the output of the experimental `RooFit::TimingAnalysis()` fit option for one use case and required the nlohmann-json library. The new timing output is described in the RooFit section below.
 * Flattening nested **RooSimultaneous** in the constructor, deprecated in ROOT 6.42, is removed. RooSimultaneous components are now kept as they are, which also allows adding them with `RooSimultaneous::addPdf()`. They are only supported if their index category is a parameter ("switch mode"), which now also works for toy generation and for plotting slices of the outer RooSimultaneous. If the index category of a nested RooSimultaneous is in the dataset, creating the likelihood fails with a clear error for all evaluation backends. To combine channels, use one RooSimultaneous over a **RooCategory** with one state per channel, or over a **RooSuperCategory** if the channels span the full product of several categories. RooSimultaneous objects that were flattened by previous ROOT versions and are read from files are not affected. The internal `RooSimultaneous::InitializationOutput` struct and `RooSimultaneous::initialize()` function are removed as well.
 * The PyMVA library and the associated `tmva-pymva` build option that were deprecated in ROOT 6.42 have been removed
 * The `RooParamHistFunc` and `RooHistConstraint` classes are deprecated and will be removed in ROOT 6.46. Their functionality is too close to the HistFactory classes, which has repeatedly caused confusion about which classes to use and how they differ. Please use the HistFactory class `ParamHistFunc` instead, multiplied with a `RooHistFunc` and constrained by one `RooPoisson` per bin, like the models built by HistFactory. The [rf709_BarlowBeeston](https://root.cern/doc/v644/rf709__BarlowBeeston_8C.html) tutorial was rewritten to show how this works. We are aware that these classes might have been used in RooWorkspaces that were written to disk. If you face problems because of that, please reach out to the RooFit developers by opening a [GitHub issue](https://github.com/root-project/root/issues) or posting on the [ROOT forum](https://root-forum.cern.ch/).
 * The **TMPIFile** class and the associated `mpi` build option (not to be confused with `minuit2_mpi`, which is unaffected) have been removed.
 * `TDirectory::Get()` and `TDirectoryFile::Get()` which return `TObject*` will warn if the underlying object is not a TObject. Use `TDirectory::Get<T>("<name>")` instead.
+* The TMVA deep learning methods `MethodDL` (`TMVA::Types::kDL`) and `MethodDNN` (`TMVA::Types::kDNN`), together with all classes in the `TMVA::DNN` namespace and their helper classes `TMVA::Monitoring` and `Pattern`, are deprecated and will be removed in ROOT 6.46. Neural networks are nowadays trained with dedicated machine learning libraries, so maintaining a separate implementation with its own CPU, CUDA and cuDNN backends is no longer justified. Users are encouraged to train their models directly with these libraries, which integrate well with ROOT via the `ROOT.Experimental.ML.RDataLoader`, and to use SOFIE for inference in C++. The `TMVA_CNN_Classification` and `TMVA_RNN_Classification` tutorials are removed already, and the other TMVA tutorials do not use these methods anymore.
+  We are aware that models trained with these methods may be stored in TMVA XML weight files and still be evaluated via `TMVA::Reader` in production workflows. If you need to keep running such models after ROOT 6.46, please reach out to the ROOT team by opening a [GitHub issue](https://github.com/root-project/root/issues) or posting on the [ROOT forum](https://root-forum.cern.ch/), so that a migration path to SOFIE can be provided.
+* The build options `tmva-cpu`, `tmva-gpu`, `tmva-cudnn` and `use_gsl_cblas` only affect the deprecated TMVA deep learning methods, so they are deprecated as well and will be removed in ROOT 6.46. The `tmva-cpu` option is now `OFF` by default, also with `-Dall=ON`, so `MethodDL` runs on a single thread without BLAS and `MethodDNN` cannot be trained, unless ROOT is configured with `-Dtmva-cpu=ON`. Evaluating existing weight files with `TMVA::Reader` works in both cases.
+* The `TMVA::Experimental::RSofieReader` class has been removed, as it was not general enough to accomodate for arbitrary model input tensor arguments and their shapes. The preferred alternative is to use the emitted C++ code directly.
+* The `RooHistFunc::cloneAndOwnDataHist()` and `RooHistPdf::cloneAndOwnDataHist()` were removed without deprecation period. They were only introduced in ROOT 6.28 and are redundant with the `RooHistFunc` and `RooHistPdf` constructors that take a `std::unique_ptr<RooDataHist>`, introduced also in 6.28.
 
 ## Build system
 
@@ -44,6 +51,8 @@ RenderCore, the WebGL engine of the REve client, is fetched at build time as the
 ## Core
 
 ## Histograms
+
+* `TH2::ProjectionX()`, `ProjectionY()`, `ProfileX()` and `ProfileY()` no longer read the letters of a graphical cut name given as `[name]` in the option string as options. For example, `ProfileX("p", 1, 2, "[cutg]")` used to select the `g` error option because the cut name contains a `g`, which also affected cuts created with the mouse, named `CUTG`, and a cut given as `[mycode]` drew the projection (`d`) over the original axis range (`o`), also in the slices made by `FitSlicesX()` and `FitSlicesY()`. Such profiles now get the default error option; pass the error option explicitly if you relied on this, as in `"[cutg] g"`.
 
 ## Math
 
@@ -87,7 +96,27 @@ Concretely, this means:
     the `cpu` backend overestimated the parameter uncertainties by a factor
     of sqrt(2).
 
+### Timing output of `RooFit::MultiProcess`
+
+The experimental `RooFit::TimingAnalysis()` fit option now writes the timings
+to a single file, `roofit_multiprocess_trace.json`, in the Chrome Trace Event
+Format instead of one json file per process. It can be opened in
+[Perfetto](https://ui.perfetto.dev), and its content is documented in the
+[developer notes](https://github.com/root-project/root/blob/master/roofit/doc/developers/test_statistics.md).
+The section names lost their `master:` and `worker:` prefixes, since every
+process is its own track in the trace, and the task sections include the job
+ID, as in `eval_task:<job>:<task>`.
+
 ## Graphics and GUI
+
+### REve
+
+* The server now sends the render data of an element as named, typed arrays, described in the element's JSON, and each element class has its own drawing class on the client.
+* RenderCore is now the only viewer backend. The three.js and JSRoot backends, which no longer ran, have been removed, and the option `WebEve.GLViewer` is ignored.
+* The new `REveTrackSet` draws many tracks as one object, each a smooth curve through its propagated points. It selects tracks by pT and eta, sets the color and the visibility of single tracks, and picks and selects single tracks. The tutorials `track_set.C` and `track_set_collection.C` show it, the second fed by an `REveDataCollection`.
+* `REveLine` and `REveTrack` are now drawn the same way, so a track follows the curve it was propagated on instead of the chords between its points.
+* `REveLine` now takes a direction at each point, with `SetNextPoint(p, dir)`, and is then drawn as the curve through its points with those directions. A path given by points is an `REveLine`: `REveTrack::SetLockPoints()` and `GetLockPoints()` have been removed, and only `REveTrack::MakeTrack()` fills the points of a track.
+* `REveTrackPropagator` now keeps the momentum and the path length of every point, and ends a track at the bound it crosses first.
 
 ## Geometry
 

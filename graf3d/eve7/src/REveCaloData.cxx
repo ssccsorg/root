@@ -26,7 +26,7 @@
 #include <memory>
 #include <set>
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -260,25 +260,25 @@ void REveCaloData::DataChanged()
 
 ////////////////////////////////////////////////////////////////////////////////
 
-Int_t REveCaloData::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveCaloData::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
 
-   auto sarr = nlohmann::json::array();
+   auto sarr = REveJson::array();
    for (auto &s : fSliceInfos)
    {
-      nlohmann::json slice = {};
-      slice["name"]     = s.fName;
+      REveJson slice = {};
+      slice["name"] = s.fName.Data();
       slice["threshold"] = s.fThreshold;
       slice["color"]    = s.fColor;
-      sarr.push_back(slice);
+      sarr.push_back(std::move(slice));
    }
-   j["sliceInfos"] = sarr;
+   j["sliceInfos"] = std::move(sarr);
    return ret;
 }
 ////////////////////////////////////////////////////////////////////////////////
 
-void  REveCaloData::FillExtraSelectionData(nlohmann::json& j, const std::set<int>& secondary_idcs) const
+void REveCaloData::FillExtraSelectionData(REveJson &j, const std::set<int> &secondary_idcs) const
 {
    vCellId_t cells;
 
@@ -633,8 +633,8 @@ void  REveCaloDataVec::SetAxisFromBins(Double_t epsX, Double_t epsY)
 
    }
    newY.push_back(binY.back()); // overflow
-   fEtaAxis = std::make_unique<TAxis>(newX.size()-1, &newX[0]);
-   fEtaAxis = std::make_unique<TAxis>(newY.size()-1, &newY[0]);
+   fEtaAxis = std::make_unique<TAxis>(newX.size() - 1, &newX[0]);
+   fPhiAxis = std::make_unique<TAxis>(newY.size() - 1, &newY[0]);
    fEtaAxis->SetNdivisions(510);
    fPhiAxis->SetNdivisions(510);
 }

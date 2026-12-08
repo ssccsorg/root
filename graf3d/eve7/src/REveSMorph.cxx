@@ -23,9 +23,9 @@ A parametric, texture-mapped surface of spherical topology: a sphere that can
 be twisted, pinched and sheared, and cut down to a patch in theta and phi.
 Ported from Gled, whose parameter names it keeps.
 
-The geometry is built on the client, by `makeSMorph` in EveElementsRCore.js.
-The surface is textured and `REveRenderData` has no channel for texture
-coordinates, so only the parameters are streamed.
+The geometry is built on the client, by `SMorphMaker` in EveElementsRCore.js.
+Only the parameters are streamed, in the core JSON; the render data names the
+maker and has no entries.
 
 The surface is generated at unit size. Radius, position and orientation are
 in the element's transformation, so changing them streams one matrix under
@@ -76,7 +76,7 @@ void REveSMorph::SetRadius(Float_t r)
 ////////////////////////////////////////////////////////////////////////////////
 /// Stream the shape and texture parameters and the bounding box.
 
-Int_t REveSMorph::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveSMorph::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
 
@@ -121,12 +121,10 @@ void REveSMorph::ComputeBBox()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Name the client factory makeSMorph. No geometry is written; the base call
-/// adds the transformation, and one vertex keeps the buffer non-empty.
+/// Name the client maker, makeSMorph. The render data has no entries: the
+/// client generates the surface from the parameters in the core JSON.
 
 void REveSMorph::BuildRenderData()
 {
    fRenderData = std::make_unique<REveRenderData>("makeSMorph");
-   REveElement::BuildRenderData();
-   fRenderData->PushV(0.f, 0.f, 0.f);
 }

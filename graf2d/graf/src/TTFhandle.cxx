@@ -29,6 +29,13 @@ in ROOT7 TTFhandle will completely replace TTF class
 #include "TMath.h"
 #include "TError.h"
 
+// smoothing is enabled by default while all recent devices support enough colors for antialiasing
+
+std::atomic<Bool_t> TTFhandle::gSmoothingPrefer = kTRUE;
+std::atomic<Bool_t> TTFhandle::gHintingPrefer = kFALSE;
+std::atomic<Bool_t> TTFhandle::fKerningPrefer = kTRUE;
+
+
 // to scale fonts to the same size as the old TT version
 const Float_t kScale = 0.93376068;
 
@@ -137,7 +144,7 @@ void TTFhandle::ComputeTrailingBlanksWidth(Int_t n)
       FT_Face face = fFont->face;
       char space = ' ';
       FT_UInt load_flags = FT_LOAD_DEFAULT;
-      if (!fHinting) load_flags |= FT_LOAD_NO_HINTING;
+      if (!GetHinting()) load_flags |= FT_LOAD_NO_HINTING;
       FT_Load_Char(face, space, load_flags);
 
       FT_GlyphSlot slot      = face->glyph;
@@ -195,6 +202,15 @@ void TTFhandle::GetTextExtent(UInt_t &w, UInt_t &h, const wchar_t *text)
 
 void TTFhandle::LayoutGlyphs()
 {
+   // fix smoothing, kerning and hinting
+   // do not depend from this point from global values
+   if (fSmoothing.IsUndef())
+      SetSmoothing(GetSmoothingPrefer());
+   if (fHinting.IsUndef())
+      SetHinting(GetHintingPrefer());
+   if (fKerning.IsUndef())
+      SetKerning(GetKerningPrefer());
+
    FT_Vector origin;
    FT_UInt   load_flags;
    FT_UInt   prev_index = 0;
@@ -203,7 +219,7 @@ void TTFhandle::LayoutGlyphs()
    fWidth  = 0;
 
    load_flags = FT_LOAD_DEFAULT;
-   if (!fHinting)
+   if (!GetHinting())
       load_flags |= FT_LOAD_NO_HINTING;
 
    xMin = yMin =  32000;
@@ -216,11 +232,11 @@ void TTFhandle::LayoutGlyphs()
    for (auto &glyph : fGlyphs) {
 
       // compute glyph origin
-      if (fKerning) {
+      if (GetKerning()) {
          if (prev_index) {
             FT_Vector  kern;
             FT_Get_Kerning(face, prev_index, glyph.fIndex,
-                           fHinting ? ft_kerning_default : ft_kerning_unfitted,
+                           GetHinting() ? ft_kerning_default : ft_kerning_unfitted,
                            &kern);
             fWidth += kern.x;
          }
@@ -727,3 +743,91 @@ Bool_t TTFhandle::Init()
 {
    return fFT_Library.Get() != nullptr;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set global flag to switch on/off kerning of TTF text drawing
+/// This flag is used when SetKerning() flag not set before
+
+void TTFhandle::SetKerningPrefer(Bool_t on)
+{
+   fKerningPrefer = on;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if kerning of text drawing is enabled by default
+
+Bool_t TTFhandle::GetKerningPrefer()
+{
+   return fKerningPrefer;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set global flag to switch on/off smoothing of TTF text drawing
+/// This flag is used when SetSmoothing() flag not set before
+
+void TTFhandle::SetSmoothingPrefer(Bool_t on)
+{
+   gSmoothingPrefer = on;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if smoothing of text drawing is enabled by default
+
+Bool_t TTFhandle::GetSmoothingPrefer()
+{
+   return gSmoothingPrefer;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set global flag to switch on/off hinting of TTF text drawing
+/// This flag is used when SetHiniting() flag not set before
+
+void TTFhandle::SetHintingPrefer(Bool_t on)
+{
+   gHintingPrefer = on;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if hinting of text drawing is enabled by default
+
+Bool_t TTFhandle::GetHintingPrefer()
+{
+   return gHintingPrefer;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if smoothing for this instance is enabled
+/// If SetSmoothing() was not called before - use global value
+/// configured with @ref SetSmoothingPrefer method
+
+Bool_t TTFhandle::GetSmoothing() const
+{
+   if (fSmoothing.IsUndef())
+      return GetSmoothingPrefer();
+   return fSmoothing.IsOn();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if hinting for this instance is enabled
+/// If SetHinting() was not called before - use global value
+/// configured with @ref SetHinitingPrefer method
+
+Bool_t TTFhandle::GetHinting() const
+{
+   if (fHinting.IsUndef())
+      return GetHintingPrefer();
+   return fHinting.IsOn();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns true if kerning for this instance is enabled
+/// If SetKerning() was not called before - use global value
+/// configured with @ref SetKerningPrefer method
+
+Bool_t TTFhandle::GetKerning() const
+{
+   if (fKerning.IsUndef())
+      return GetKerningPrefer();
+   return fKerning.IsOn();
+}
+

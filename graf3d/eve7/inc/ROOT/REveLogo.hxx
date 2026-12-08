@@ -54,6 +54,7 @@ public:
    static bool IsRemote(const std::string &f);
 
    static bool SetImageDir(std::string_view dir);
+   static bool AddImageDir(std::string_view dir);
    static const std::string &GetImageDir() { return sImageDir; }
 
    /// Either a file name inside the registered image directory, or an absolute
@@ -80,7 +81,7 @@ public:
    void SetResizable(Bool_t r) { fResizable = r; StampObjProps(); }
    // clang-format on
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
    void BuildRenderData() override;
    void ComputeBBox() override { BBoxNotInWorld(); }
 };

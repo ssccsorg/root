@@ -27,6 +27,7 @@
 #include "TROOT.h"
 #include "TBase64.h"
 #include "TColor.h"
+#include "TVirtualX.h"
 
 #include <cassert>
 #include <algorithm>
@@ -34,7 +35,7 @@
 #include <mutex>
 #include <set>
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 namespace REX = ROOT::Experimental;
@@ -743,7 +744,7 @@ void REveElement::SetMainColor(Color_t color)
 
 void REveElement::SetMainColorPixel(Pixel_t pixel)
 {
-   SetMainColor(TColor::GetColor(pixel));
+   SetMainColor(TVirtualX::Pixel2Number(pixel));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1582,6 +1583,34 @@ void REveElement::BuildRenderData()
 {
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Bring the render data entries named in `tags` up to date for a
+/// kCBRenderEntries update, see StampRenderEntries(). This base rebuilds the
+/// whole render data; a class that can refresh single entries of the existing
+/// fRenderData in place may override it. Either way the entries must keep
+/// their shape: type, item size, element count, bytes, texture format and
+/// size, and draw ranges. The scene sends a full update when they did not.
+/// The update sends no bounding box, so the geometry must not move.
+
+void REveElement::BuildRenderEntries(const std::set<std::string> & /* tags */)
+{
+   fRenderData.reset();
+   BuildRenderData();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Stamp kCBRenderEntries for the render data entries named in `tags`: their
+/// contents changed, their shapes did not. The tags accumulate until the
+/// change is streamed. Like every stamp, it is recorded only while the scene
+/// accepts changes.
+
+void REveElement::StampRenderEntries(const std::set<std::string> &tags)
+{
+   AddStamp(kCBRenderEntries);
+   if (fChangeBits & kCBRenderEntries)
+      fChangedEntryTags.insert(tags.begin(), tags.end());
+}
+
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1597,7 +1626,7 @@ std::string TransBase64(const REveTrans &t)
 /// The motion of `d` as JSON: start time, velocity, acceleration, spin and
 /// trust window, see REveTrans::SetMotion().
 
-nlohmann::json MotionJson(const REveDeltaTrans &d)
+REveJson MotionJson(const REveDeltaTrans &d)
 {
    const REveVectorD &v = d.fVel, &a = d.fAcc, &s = d.fSpinAxis;
    // clang-format off
@@ -1618,7 +1647,7 @@ nlohmann::json MotionJson(const REveDeltaTrans &d)
 /// has. It goes out as JSON, so no offset is reserved in the binary blob for a
 /// message that carries no geometry.
 
-void REveElement::WriteTransJson(nlohmann::json &cj)
+void REveElement::WriteTransJson(REveJson &cj)
 {
    if (fMainTrans)
       cj["matrix"] = TransBase64(*fMainTrans);
@@ -1649,7 +1678,7 @@ const std::string& REveElement::ToString(Bool_t b)
 /// written.
 /// Returns number of bytes written into binary render data.
 
-Int_t REveElement::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveElement::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    j["_typename"]  = IsA()->GetName();
    j["fName"]      = fName;
@@ -1675,15 +1704,13 @@ Int_t REveElement::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
       BuildRenderData();
 
       if (fRenderData) {
-         nlohmann::json rd = {};
+         REveJson rd = {};
 
          rd["rnr_offset"] = rnr_offset;
          rd["rnr_func"]   = fRenderData->GetRnrFunc();
-         rd["vert_size"]  = fRenderData->SizeV();
-         rd["norm_size"]  = fRenderData->SizeN();
-         rd["index_size"] = fRenderData->SizeI();
+         fRenderData->WriteJson(rd);
 
-         j["render_data"] = rd;
+         j["render_data"] = std::move(rd);
 
          ret = fRenderData->GetBinarySize();
 

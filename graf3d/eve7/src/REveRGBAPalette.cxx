@@ -12,10 +12,10 @@
 #include "ROOT/REveRGBAPalette.hxx"
 
 #include "TColor.h"
+#include "TVirtualX.h"
 #include "TStyle.h"
 #include "TMath.h"
-#include <nlohmann/json.hpp>
-
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -165,7 +165,7 @@ void REveRGBAPalette::ClearColorArray()
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Set low/high limits on signal value. Current min/max values are
-/// clamped into the new limits.
+/// clamped into the new limits. The palette is sent to the clients again.
 
 void REveRGBAPalette::SetLimits(Int_t low, Int_t high)
 {
@@ -178,10 +178,12 @@ void REveRGBAPalette::SetLimits(Int_t low, Int_t high)
    if (fMaxVal > fHighLimit) SetMax(fHighLimit);
 
    ClearColorArray();
+   StampObjProps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set low/high limits and rescale current min/max values.
+/// Set low/high limits and rescale current min/max values. The palette is sent
+/// to the clients again.
 
 void REveRGBAPalette::SetLimitsScaleMinMax(Int_t low, Int_t high)
 {
@@ -194,34 +196,41 @@ void REveRGBAPalette::SetLimitsScaleMinMax(Int_t low, Int_t high)
    fHighLimit = high;
 
    ClearColorArray();
+   StampObjProps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set current min value.
+/// Set current min value. The palette is sent to the clients again, so that
+/// its editor shows the new range.
 
 void REveRGBAPalette::SetMin(Int_t min)
 {
    fMinVal = TMath::Min(min, fMaxVal);
    ClearColorArray();
+   StampObjProps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set current max value.
+/// Set current max value. The palette is sent to the clients again, so that
+/// its editor shows the new range.
 
 void REveRGBAPalette::SetMax(Int_t max)
 {
    fMaxVal = TMath::Max(max, fMinVal);
    ClearColorArray();
+   StampObjProps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set current min/max values.
+/// Set current min/max values. The palette is sent to the clients again, so
+/// that its editor shows the new range.
 
 void REveRGBAPalette::SetMinMax(Int_t min, Int_t max)
 {
    fMinVal = min;
    fMaxVal = max;
    ClearColorArray();
+   StampObjProps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -274,7 +283,7 @@ void REveRGBAPalette::SetDefaultColor(Color_t ci)
 
 void REveRGBAPalette::SetDefaultColorPixel(Pixel_t pix)
 {
-   SetDefaultColor(Color_t(TColor::GetColor(pix)));
+   SetDefaultColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -303,7 +312,7 @@ void REveRGBAPalette::SetUnderColor(Color_t ci)
 
 void REveRGBAPalette::SetUnderColorPixel(Pixel_t pix)
 {
-   SetUnderColor(Color_t(TColor::GetColor(pix)));
+   SetUnderColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -334,7 +343,7 @@ void REveRGBAPalette::SetOverColor(Color_t ci)
 
 void REveRGBAPalette::SetOverColorPixel(Pixel_t pix)
 {
-   SetOverColor(Color_t(TColor::GetColor(pix)));
+   SetOverColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -355,7 +364,7 @@ void REveRGBAPalette::SetOverColorRGBA(UChar_t r, UChar_t g, UChar_t b, UChar_t 
 ////////////////////////////////////////////////////////////////////////////////
 // Prepare streaming information
 //
-Int_t REveRGBAPalette::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveRGBAPalette::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
    j["oAction"] = fOverflowAction;

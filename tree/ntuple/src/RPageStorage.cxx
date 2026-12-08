@@ -63,49 +63,6 @@ using ROOT::Experimental::Detail::RNTupleCalcPerf;
 using ROOT::Experimental::Detail::RNTupleMetrics;
 using ROOT::Experimental::Detail::RNTupleTickCounter;
 
-ROOT::Internal::RPageStorage::RPageStorage(std::string_view name)
-   : fMetrics(""), fPageAllocator(std::make_unique<ROOT::Internal::RPageAllocatorHeap>()), fNTupleName(name)
-{
-}
-
-ROOT::Internal::RPageStorage::~RPageStorage() {}
-
-void ROOT::Internal::RPageStorage::RSealedPage::ChecksumIfEnabled()
-{
-   if (!fHasChecksum)
-      return;
-
-   auto charBuf = reinterpret_cast<const unsigned char *>(fBuffer);
-   auto checksumBuf = const_cast<unsigned char *>(charBuf) + GetDataSize();
-   std::uint64_t xxhash3;
-   RNTupleSerializer::SerializeXxHash3(charBuf, GetDataSize(), xxhash3, checksumBuf);
-}
-
-ROOT::RResult<void> ROOT::Internal::RPageStorage::RSealedPage::VerifyChecksumIfEnabled() const
-{
-   if (!fHasChecksum)
-      return RResult<void>::Success();
-
-   auto success = RNTupleSerializer::VerifyXxHash3(reinterpret_cast<const unsigned char *>(fBuffer), GetDataSize());
-   if (!success)
-      return R__FAIL("page checksum verification failed, data corruption detected");
-   return RResult<void>::Success();
-}
-
-ROOT::RResult<std::uint64_t> ROOT::Internal::RPageStorage::RSealedPage::GetChecksum() const
-{
-   if (!fHasChecksum)
-      return R__FAIL("invalid attempt to extract non-existing page checksum");
-
-   assert(fBufferSize >= kNBytesPageChecksum);
-   std::uint64_t checksum;
-   RNTupleSerializer::DeserializeUInt64(
-      reinterpret_cast<const unsigned char *>(fBuffer) + fBufferSize - kNBytesPageChecksum, checksum);
-   return checksum;
-}
-
-//------------------------------------------------------------------------------
-
 void ROOT::Internal::RPageSource::RActivePhysicalColumns::Insert(ROOT::DescriptorId_t physicalColumnId,
                                                                  RColumnElementBase::RIdentifier elementId)
 {
@@ -164,10 +121,11 @@ bool ROOT::Internal::RPageSource::REntryRange::IntersectsWith(const ROOT::RClust
 }
 
 ROOT::Internal::RPageSource::RPageSource(std::string_view name, const ROOT::RNTupleReadOptions &options)
-   : RPageStorage(name),
-     fClusterPool(*this, ROOT::Internal::RNTupleReadOptionsManip::GetClusterBunchSize(options)),
+   : fClusterPool(*this, ROOT::Internal::RNTupleReadOptionsManip::GetClusterBunchSize(options)),
      fPagePool(*this),
-     fOptions(options)
+     fNTupleName(name),
+     fOptions(options),
+     fMetrics("")
 {
 }
 
@@ -202,20 +160,19 @@ ROOT::Internal::RPageSource::Create(std::string_view ntupleName, std::string_vie
    return std::make_unique<ROOT::Internal::RPageSourceFile>(ntupleName, location, options);
 }
 
-ROOT::Internal::RPageStorage::ColumnHandle_t
-ROOT::Internal::RPageSource::AddColumn(ROOT::DescriptorId_t fieldId, RColumn &column)
+ROOT::DescriptorId_t ROOT::Internal::RPageSource::AddColumn(ROOT::DescriptorId_t fieldId, const RColumn &column)
 {
    R__ASSERT(fieldId != ROOT::kInvalidDescriptorId);
    auto physicalId =
       GetSharedDescriptorGuard()->FindPhysicalColumnId(fieldId, column.GetIndex(), column.GetRepresentationIndex());
    R__ASSERT(physicalId != ROOT::kInvalidDescriptorId);
    fActivePhysicalColumns.Insert(physicalId, column.GetElement()->GetIdentifier());
-   return ColumnHandle_t{physicalId, &column};
+   return physicalId;
 }
 
-void ROOT::Internal::RPageSource::DropColumn(ColumnHandle_t columnHandle)
+void ROOT::Internal::RPageSource::DropColumn(const RColumn &column)
 {
-   fActivePhysicalColumns.Erase(columnHandle.fPhysicalId, columnHandle.fColumn->GetElement()->GetIdentifier());
+   fActivePhysicalColumns.Erase(column.GetOnDiskId(), column.GetElement()->GetIdentifier());
 }
 
 void ROOT::Internal::RPageSource::SetEntryRange(const REntryRange &range)
@@ -712,7 +669,8 @@ void ROOT::Internal::RPageSource::UnzipCluster(RCluster *cluster)
             RSealedPage sealedPage;
             sealedPage.SetNElements(pi.GetNElements());
             sealedPage.SetHasChecksum(pi.HasChecksum());
-            sealedPage.SetBufferSize(pi.GetLocator().GetNBytesOnStorage() + pi.HasChecksum() * kNBytesPageChecksum);
+            sealedPage.SetBufferSize(pi.GetLocator().GetNBytesOnStorage() +
+                                     pi.HasChecksum() * RSealedPage::kNBytesPageChecksum);
             sealedPage.SetBuffer(onDiskPage->GetAddress());
             R__ASSERT(onDiskPage->GetSize() == sealedPage.GetBufferSize());
 
@@ -833,7 +791,8 @@ void ROOT::Internal::RPageSource::LoadSealedPage(ROOT::DescriptorId_t physicalCo
 
    assert(pageInfo.GetLocator().GetType() != RNTupleLocator::kTypePageZero);
 
-   sealedPage.SetBufferSize(pageInfo.GetLocator().GetNBytesOnStorage() + pageInfo.HasChecksum() * kNBytesPageChecksum);
+   sealedPage.SetBufferSize(pageInfo.GetLocator().GetNBytesOnStorage() +
+                            pageInfo.HasChecksum() * RSealedPage::kNBytesPageChecksum);
    sealedPage.SetNElements(pageInfo.GetNElements());
    sealedPage.SetHasChecksum(pageInfo.HasChecksum());
 
@@ -845,46 +804,43 @@ void ROOT::Internal::RPageSource::LoadSealedPage(ROOT::DescriptorId_t physicalCo
 }
 
 ROOT::Internal::RPageRef
-ROOT::Internal::RPageSource::LoadZeroPage(ColumnHandle_t columnHandle, const RPageSummary &pageSummary)
+ROOT::Internal::RPageSource::LoadZeroPage(const RPageSummary &pageSummary, const RColumnElementBase &elem)
 {
    const auto &pageInfo = pageSummary.fPageInfo;
    assert(pageInfo.GetLocator().GetType() == RNTupleLocator::kTypePageZero);
 
-   const auto element = columnHandle.fColumn->GetElement();
-   const auto elementSize = element->GetSize();
-   const auto elementInMemoryType = element->GetIdentifier().fInMemoryType;
+   const auto elemInMemoryType = elem.GetIdentifier().fInMemoryType;
 
-   auto pageZero = fPageAllocator->NewPage(elementSize, pageInfo.GetNElements());
+   auto pageZero = fPageAllocator.NewPage(elem.GetSize(), pageInfo.GetNElements());
    pageZero.GrowUnchecked(pageInfo.GetNElements());
    std::memset(pageZero.GetBuffer(), 0, pageZero.GetNBytes());
    pageZero.SetWindow(pageSummary.fColumnOffset + pageInfo.GetFirstElementIndex(),
                       RPage::RClusterInfo(pageSummary.fClusterId, pageSummary.fColumnOffset));
-   return fPagePool.RegisterPage(std::move(pageZero), RPagePool::RKey{columnHandle.fPhysicalId, elementInMemoryType});
+   return fPagePool.RegisterPage(std::move(pageZero), RPagePool::RKey{pageSummary.fPhysicalColumnId, elemInMemoryType});
 }
 
 ROOT::Internal::RPageRef
-ROOT::Internal::RPageSource::LoadPageFromSummary(ColumnHandle_t columnHandle, const RPageSummary &pageSummary)
+ROOT::Internal::RPageSource::LoadPageFromSummary(const RPageSummary &pageSummary, const RColumnElementBase &elem)
 {
    if (pageSummary.fPageInfo.GetLocator().GetType() == RNTupleLocator::kTypeUnknown) {
       throw RException(R__FAIL("tried to read a page with an unknown locator"));
    } else if (pageSummary.fPageInfo.GetLocator().GetType() == RNTupleLocator::kTypePageZero) {
-      return LoadZeroPage(columnHandle, pageSummary);
+      return LoadZeroPage(pageSummary, elem);
    }
 
-   const auto &columnId = columnHandle.fPhysicalId;
+   const auto &columnId = pageSummary.fPhysicalColumnId;
    const auto &clusterId = pageSummary.fClusterId;
    const auto &pageInfo = pageSummary.fPageInfo;
 
-   const auto element = columnHandle.fColumn->GetElement();
-   const auto elementSize = element->GetSize();
-   const auto elementInMemoryType = element->GetIdentifier().fInMemoryType;
+   const auto elemInMemoryType = elem.GetIdentifier().fInMemoryType;
 
    UpdateLastUsedCluster(clusterId);
 
    RSealedPage sealedPage;
    sealedPage.SetNElements(pageInfo.GetNElements());
    sealedPage.SetHasChecksum(pageInfo.HasChecksum());
-   sealedPage.SetBufferSize(pageInfo.GetLocator().GetNBytesOnStorage() + pageInfo.HasChecksum() * kNBytesPageChecksum);
+   sealedPage.SetBufferSize(pageInfo.GetLocator().GetNBytesOnStorage() +
+                            pageInfo.HasChecksum() * RSealedPage::kNBytesPageChecksum);
    std::unique_ptr<unsigned char[]> directReadBuffer; // only used if cluster pool is turned off
 
    if (fOptions.GetClusterCache() == ROOT::RNTupleReadOptions::EClusterCache::kOff) {
@@ -901,7 +857,7 @@ ROOT::Internal::RPageSource::LoadPageFromSummary(ColumnHandle_t columnHandle, co
       R__ASSERT(fCurrentCluster->ContainsColumn(columnId));
 
       // The cluster pool may have unzipped the required page into the page pool
-      auto cachedPageRef = fPagePool.GetPage(ROOT::Internal::RPagePool::RKey{columnId, elementInMemoryType},
+      auto cachedPageRef = fPagePool.GetPage(ROOT::Internal::RPagePool::RKey{columnId, elemInMemoryType},
                                              RNTupleLocalIndex(clusterId, pageInfo.GetFirstElementIndex()));
       if (!cachedPageRef.Get().IsNull())
          return cachedPageRef;
@@ -915,24 +871,23 @@ ROOT::Internal::RPageSource::LoadPageFromSummary(ColumnHandle_t columnHandle, co
    ROOT::Internal::RPage newPage;
    {
       RNTupleAtomicTimer timer(fCounters->fTimeWallUnzip, fCounters->fTimeCpuUnzip);
-      newPage = UnsealPage(sealedPage, *element).Unwrap();
-      fCounters->fSzUnzip.Add(elementSize * pageInfo.GetNElements());
+      newPage = UnsealPage(sealedPage, elem).Unwrap();
+      fCounters->fSzUnzip.Add(elem.GetSize() * pageInfo.GetNElements());
    }
 
    newPage.SetWindow(pageSummary.fColumnOffset + pageInfo.GetFirstElementIndex(),
                      ROOT::Internal::RPage::RClusterInfo(clusterId, pageSummary.fColumnOffset));
    fCounters->fNPageUnsealed.Inc();
 
-   return fPagePool.RegisterPage(std::move(newPage), RPagePool::RKey{columnId, elementInMemoryType});
+   return fPagePool.RegisterPage(std::move(newPage), RPagePool::RKey{columnId, elemInMemoryType});
 }
 
-ROOT::Internal::RPageRef
-ROOT::Internal::RPageSource::LoadPage(ColumnHandle_t columnHandle, ROOT::NTupleSize_t globalIndex)
+ROOT::Internal::RPageRef ROOT::Internal::RPageSource::LoadPage(DescriptorId_t physicalColumnId,
+                                                               const RColumnElementBase &elem,
+                                                               ROOT::NTupleSize_t globalIndex)
 {
-   const auto columnId = columnHandle.fPhysicalId;
-   const auto columnElementId = columnHandle.fColumn->GetElement()->GetIdentifier();
-   auto cachedPageRef =
-      fPagePool.GetPage(ROOT::Internal::RPagePool::RKey{columnId, columnElementId.fInMemoryType}, globalIndex);
+   const ROOT::Internal::RPagePool::RKey poolKey{physicalColumnId, elem.GetIdentifier().fInMemoryType};
+   auto cachedPageRef = fPagePool.GetPage(poolKey, globalIndex);
    if (!cachedPageRef.Get().IsNull()) {
       UpdateLastUsedCluster(cachedPageRef.Get().GetClusterInfo().GetId());
       return cachedPageRef;
@@ -940,32 +895,34 @@ ROOT::Internal::RPageSource::LoadPage(ColumnHandle_t columnHandle, ROOT::NTupleS
 
    RPageSummary pageSummary;
    {
-      auto descriptorGuard = FindClusterId(columnId, globalIndex, pageSummary.fClusterId);
+      pageSummary.fPhysicalColumnId = physicalColumnId;
+      auto descriptorGuard = FindClusterId(physicalColumnId, globalIndex, pageSummary.fClusterId);
 
       if (pageSummary.fClusterId == ROOT::kInvalidDescriptorId)
          throw RException(R__FAIL("entry with index " + std::to_string(globalIndex) + " out of bounds"));
 
       const auto &clusterDescriptor = descriptorGuard->GetClusterDescriptor(pageSummary.fClusterId);
-      const auto &columnRange = clusterDescriptor.GetColumnRange(columnId);
+      const auto &columnRange = clusterDescriptor.GetColumnRange(physicalColumnId);
       if (columnRange.IsSuppressed())
          return ROOT::Internal::RPageRef();
 
       pageSummary.fColumnOffset = columnRange.GetFirstElementIndex();
       R__ASSERT(pageSummary.fColumnOffset <= globalIndex);
-      pageSummary.fPageInfo = clusterDescriptor.GetPageRange(columnId).Find(globalIndex - pageSummary.fColumnOffset);
+      pageSummary.fPageInfo =
+         clusterDescriptor.GetPageRange(physicalColumnId).Find(globalIndex - pageSummary.fColumnOffset);
    }
 
-   return LoadPageFromSummary(columnHandle, pageSummary);
+   return LoadPageFromSummary(pageSummary, elem);
 }
 
-ROOT::Internal::RPageRef
-ROOT::Internal::RPageSource::LoadPage(ColumnHandle_t columnHandle, RNTupleLocalIndex localIndex)
+ROOT::Internal::RPageRef ROOT::Internal::RPageSource::LoadPage(DescriptorId_t physicalColumnId,
+                                                               const RColumnElementBase &elem,
+                                                               RNTupleLocalIndex localIndex)
 {
    const auto clusterId = localIndex.GetClusterId();
-   const auto columnId = columnHandle.fPhysicalId;
-   const auto columnElementId = columnHandle.fColumn->GetElement()->GetIdentifier();
-   auto cachedPageRef =
-      fPagePool.GetPage(ROOT::Internal::RPagePool::RKey{columnId, columnElementId.fInMemoryType}, localIndex);
+
+   const ROOT::Internal::RPagePool::RKey poolKey{physicalColumnId, elem.GetIdentifier().fInMemoryType};
+   auto cachedPageRef = fPagePool.GetPage(poolKey, localIndex);
    if (!cachedPageRef.Get().IsNull()) {
       UpdateLastUsedCluster(clusterId);
       return cachedPageRef;
@@ -978,16 +935,17 @@ ROOT::Internal::RPageSource::LoadPage(ColumnHandle_t columnHandle, RNTupleLocalI
    {
       auto descriptorGuard = EnsureClusterDetails(FindClusterGroupId(clusterId), GetSharedDescriptorGuard());
       const auto &clusterDescriptor = descriptorGuard->GetClusterDescriptor(clusterId);
-      const auto &columnRange = clusterDescriptor.GetColumnRange(columnId);
+      const auto &columnRange = clusterDescriptor.GetColumnRange(physicalColumnId);
       if (columnRange.IsSuppressed())
          return ROOT::Internal::RPageRef();
 
+      pageSummary.fPhysicalColumnId = physicalColumnId;
       pageSummary.fClusterId = clusterId;
       pageSummary.fColumnOffset = columnRange.GetFirstElementIndex();
-      pageSummary.fPageInfo = clusterDescriptor.GetPageRange(columnId).Find(localIndex.GetIndexInCluster());
+      pageSummary.fPageInfo = clusterDescriptor.GetPageRange(physicalColumnId).Find(localIndex.GetIndexInCluster());
    }
 
-   return LoadPageFromSummary(columnHandle, pageSummary);
+   return LoadPageFromSummary(pageSummary, elem);
 }
 
 void ROOT::Internal::RPageSource::EnableDefaultMetrics(const std::string &prefix)
@@ -1085,7 +1043,7 @@ void ROOT::Internal::RPageSource::EnableDefaultMetrics(const std::string &prefix
 ROOT::RResult<ROOT::Internal::RPage>
 ROOT::Internal::RPageSource::UnsealPage(const RSealedPage &sealedPage, const RColumnElementBase &element)
 {
-   return UnsealPage(sealedPage, element, *fPageAllocator);
+   return UnsealPage(sealedPage, element, fPageAllocator);
 }
 
 ROOT::RResult<ROOT::Internal::RPage> ROOT::Internal::RPageSource::UnsealPage(const RSealedPage &sealedPage,
@@ -1186,7 +1144,7 @@ bool ROOT::Internal::RWritePageMemoryManager::TryEvict(std::size_t targetAvailab
    return false;
 }
 
-bool ROOT::Internal::RWritePageMemoryManager::TryUpdate(RColumn &column, std::size_t newWritePageSize)
+bool ROOT::Internal::RWritePageMemoryManager::TryUpdate(RWriteColumn &column, std::size_t newWritePageSize)
 {
    const RColumnInfo key{&column, column.GetWritePageCapacity(), 0};
    auto itr = fColumnsSortedByPageSize.find(key);
@@ -1231,14 +1189,14 @@ bool ROOT::Internal::RWritePageMemoryManager::TryUpdate(RColumn &column, std::si
 //------------------------------------------------------------------------------
 
 ROOT::Internal::RPageSink::RPageSink(std::string_view name, const ROOT::RNTupleWriteOptions &options)
-   : RPageStorage(name), fOptions(options.Clone()), fWritePageMemoryManager(options.GetPageBufferBudget())
+   : fNTupleName(name), fOptions(options.Clone()), fWritePageMemoryManager(options.GetPageBufferBudget()), fMetrics("")
 {
    ROOT::Internal::EnsureValidNameForRNTuple(name, "RNTuple").ThrowOnError();
 }
 
 ROOT::Internal::RPageSink::~RPageSink() {}
 
-ROOT::Internal::RPageStorage::RSealedPage ROOT::Internal::RPageSink::SealPage(const RSealPageConfig &config)
+ROOT::Internal::RSealedPage ROOT::Internal::RPageSink::SealPage(const RSealPageConfig &config)
 {
    assert(config.fPage);
    assert(config.fElement);
@@ -1247,7 +1205,7 @@ ROOT::Internal::RPageStorage::RSealedPage ROOT::Internal::RPageSink::SealPage(co
    unsigned char *pageBuf = reinterpret_cast<unsigned char *>(config.fPage->GetBuffer());
    bool isAdoptedBuffer = true;
    auto nBytesPacked = config.fPage->GetNBytes();
-   auto nBytesChecksum = config.fWriteChecksum * kNBytesPageChecksum;
+   auto nBytesChecksum = config.fWriteChecksum * RSealedPage::kNBytesPageChecksum;
 
    if (!config.fElement->IsMappable()) {
       nBytesPacked = config.fElement->GetPackedSize(config.fPage->GetNElements());
@@ -1275,10 +1233,10 @@ ROOT::Internal::RPageStorage::RSealedPage ROOT::Internal::RPageSink::SealPage(co
    return sealedPage;
 }
 
-ROOT::Internal::RPageStorage::RSealedPage
+ROOT::Internal::RSealedPage
 ROOT::Internal::RPageSink::SealPage(const ROOT::Internal::RPage &page, const RColumnElementBase &element)
 {
-   const auto nBytes = page.GetNBytes() + GetWriteOptions().GetEnablePageChecksums() * kNBytesPageChecksum;
+   const auto nBytes = page.GetNBytes() + GetWriteOptions().GetEnablePageChecksums() * RSealedPage::kNBytesPageChecksum;
    if (fSealPageBuffer.size() < nBytes)
       fSealPageBuffer.resize(nBytes);
 
@@ -1300,14 +1258,14 @@ ROOT::Internal::RNTupleLink ROOT::Internal::RPageSink::CommitDataset()
    return CommitDatasetImpl();
 }
 
-ROOT::Internal::RPage ROOT::Internal::RPageSink::ReservePage(ColumnHandle_t columnHandle, std::size_t nElements)
+ROOT::Internal::RPage ROOT::Internal::RPageSink::ReservePage(RWriteColumn &column, std::size_t nElements)
 {
    R__ASSERT(nElements > 0);
-   const auto elementSize = columnHandle.fColumn->GetElement()->GetSize();
+   const auto elementSize = column.GetElement()->GetSize();
    const auto nBytes = elementSize * nElements;
-   if (!fWritePageMemoryManager.TryUpdate(*columnHandle.fColumn, nBytes))
+   if (!fWritePageMemoryManager.TryUpdate(column, nBytes))
       return ROOT::Internal::RPage();
-   return fPageAllocator->NewPage(elementSize, nElements);
+   return fPageAllocator.NewPage(elementSize, nElements);
 }
 
 //------------------------------------------------------------------------------
@@ -1351,8 +1309,7 @@ ROOT::Internal::RPagePersistentSink::RPagePersistentSink(std::string_view name,
 
 ROOT::Internal::RPagePersistentSink::~RPagePersistentSink() {}
 
-ROOT::Internal::RPageStorage::ColumnHandle_t
-ROOT::Internal::RPagePersistentSink::AddColumn(ROOT::DescriptorId_t fieldId, RColumn &column)
+ROOT::DescriptorId_t ROOT::Internal::RPagePersistentSink::AddColumn(ROOT::DescriptorId_t fieldId, const RColumn &column)
 {
    auto columnId = fDescriptorBuilder.GetDescriptor().GetNPhysicalColumns();
    RColumnDescriptorBuilder columnBuilder;
@@ -1364,13 +1321,13 @@ ROOT::Internal::RPagePersistentSink::AddColumn(ROOT::DescriptorId_t fieldId, RCo
       .Type(column.GetType())
       .Index(column.GetIndex())
       .RepresentationIndex(column.GetRepresentationIndex())
-      .FirstElementIndex(column.GetFirstElementIndex());
+      .FirstElementIndex(column.ForWriting()->GetFirstElementIndex());
    // For late model extension, we assume that the primary column representation is the active one for the
    // deferred range. All other representations are suppressed.
-   if (column.GetFirstElementIndex() > 0 && column.GetRepresentationIndex() > 0)
+   if (column.ForWriting()->GetFirstElementIndex() > 0 && column.GetRepresentationIndex() > 0)
       columnBuilder.SetSuppressedDeferred();
    fDescriptorBuilder.AddColumn(columnBuilder.MoveDescriptor().Unwrap());
-   return ColumnHandle_t{columnId, &column};
+   return columnId;
 }
 
 void ROOT::Internal::RPagePersistentSink::UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset,
@@ -1481,7 +1438,7 @@ void ROOT::Internal::RPagePersistentSink::UpdateExtraTypeInfo(const ROOT::RExtra
 
 void ROOT::Internal::RPagePersistentSink::InitImpl(ROOT::RNTupleModel &model)
 {
-   fDescriptorBuilder.SetNTuple(fNTupleName, model.GetDescription());
+   fDescriptorBuilder.SetNTuple(GetNTupleName(), model.GetDescription());
    fDescriptorBuilder.SetVersionForWriting();
    const auto &descriptor = fDescriptorBuilder.GetDescriptor();
 
@@ -1503,7 +1460,7 @@ void ROOT::Internal::RPagePersistentSink::InitImpl(ROOT::RNTupleModel &model)
    fSerializationContext = RNTupleSerializer::SerializeHeader(nullptr, descriptor).Unwrap();
    auto buffer = MakeUninitArray<unsigned char>(fSerializationContext.GetHeaderSize());
    fSerializationContext = RNTupleSerializer::SerializeHeader(buffer.get(), descriptor).Unwrap();
-   InitImpl(buffer.get(), fSerializationContext.GetHeaderSize());
+   CommitHeaderImpl(buffer.get(), fSerializationContext.GetHeaderSize());
 
    fDescriptorBuilder.BeginHeaderExtension();
 }
@@ -1569,7 +1526,7 @@ ROOT::Internal::RPagePersistentSink::InitFromDescriptor(const ROOT::RNTupleDescr
    fSerializationContext = RNTupleSerializer::SerializeHeader(nullptr, descriptor).Unwrap();
    auto buffer = MakeUninitArray<unsigned char>(fSerializationContext.GetHeaderSize());
    fSerializationContext = RNTupleSerializer::SerializeHeader(buffer.get(), descriptor).Unwrap();
-   InitImpl(buffer.get(), fSerializationContext.GetHeaderSize());
+   CommitHeaderImpl(buffer.get(), fSerializationContext.GetHeaderSize());
 
    fDescriptorBuilder.BeginHeaderExtension();
 
@@ -1685,32 +1642,32 @@ void ROOT::Internal::RPagePersistentSink::AddAliasColumn(const ROOT::RNTupleDesc
    fDescriptorBuilder.EnsureValidDescriptor().ThrowOnError();
 }
 
-void ROOT::Internal::RPagePersistentSink::CommitSuppressedColumn(ColumnHandle_t columnHandle)
+void ROOT::Internal::RPagePersistentSink::CommitSuppressedColumn(DescriptorId_t physicalColumnId)
 {
-   fOpenColumnRanges.at(columnHandle.fPhysicalId).SetIsSuppressed(true);
+   fOpenColumnRanges.at(physicalColumnId).SetIsSuppressed(true);
 }
 
-void ROOT::Internal::RPagePersistentSink::CommitPage(ColumnHandle_t columnHandle, const ROOT::Internal::RPage &page)
+void ROOT::Internal::RPagePersistentSink::CommitPage(DescriptorId_t physicalColumnId, const RColumnElementBase &elem,
+                                                     const ROOT::Internal::RPage &page)
 {
-   fOpenColumnRanges.at(columnHandle.fPhysicalId).IncrementNElements(page.GetNElements());
+   fOpenColumnRanges.at(physicalColumnId).IncrementNElements(page.GetNElements());
 
-   auto element = columnHandle.fColumn->GetElement();
-   RPageStorage::RSealedPage sealedPage;
+   RSealedPage sealedPage;
    {
       RNTupleAtomicTimer timer(fCounters->fTimeWallZip, fCounters->fTimeCpuZip);
-      sealedPage = SealPage(page, *element);
+      sealedPage = SealPage(page, elem);
    }
    fCounters->fSzZip.Add(page.GetNBytes());
 
    ROOT::RClusterDescriptor::RPageInfo pageInfo;
    pageInfo.SetNElements(page.GetNElements());
-   pageInfo.SetLocator(CommitSealedPageImpl(columnHandle.fPhysicalId, sealedPage));
+   pageInfo.SetLocator(CommitSealedPageImpl(physicalColumnId, sealedPage));
    pageInfo.SetHasChecksum(GetWriteOptions().GetEnablePageChecksums());
-   fOpenPageRanges.at(columnHandle.fPhysicalId).GetPageInfos().emplace_back(pageInfo);
+   fOpenPageRanges.at(physicalColumnId).GetPageInfos().emplace_back(pageInfo);
 }
 
 void ROOT::Internal::RPagePersistentSink::CommitSealedPage(ROOT::DescriptorId_t physicalColumnId,
-                                                           const RPageStorage::RSealedPage &sealedPage)
+                                                           const RSealedPage &sealedPage)
 {
    fOpenColumnRanges.at(physicalColumnId).IncrementNElements(sealedPage.GetNElements());
 
@@ -1722,7 +1679,7 @@ void ROOT::Internal::RPagePersistentSink::CommitSealedPage(ROOT::DescriptorId_t 
 }
 
 std::vector<ROOT::RNTupleLocator>
-ROOT::Internal::RPagePersistentSink::CommitSealedPageVImpl(std::span<RPageStorage::RSealedPageGroup> ranges,
+ROOT::Internal::RPagePersistentSink::CommitSealedPageVImpl(std::span<RSealedPageGroup> ranges,
                                                            const std::vector<bool> &mask)
 {
    std::vector<ROOT::RNTupleLocator> locators;
@@ -1738,7 +1695,7 @@ ROOT::Internal::RPagePersistentSink::CommitSealedPageVImpl(std::span<RPageStorag
    return locators;
 }
 
-void ROOT::Internal::RPagePersistentSink::CommitSealedPageV(std::span<RPageStorage::RSealedPageGroup> ranges)
+void ROOT::Internal::RPagePersistentSink::CommitSealedPageV(std::span<RSealedPageGroup> ranges)
 {
    /// Used in the `originalPages` map
    struct RSealedPageLink {
@@ -1758,7 +1715,7 @@ void ROOT::Internal::RPagePersistentSink::CommitSealedPageV(std::span<RPageStora
       locatorIndexes.reserve(locatorIndexes.size() + rangeSize);
 
       for (auto sealedPageIt = range.fFirst; sealedPageIt != range.fLast; ++sealedPageIt) {
-         if (!fFeatures.fCanMergePages || !fOptions->GetEnableSamePageMerging()) {
+         if (!fFeatures.fCanMergePages || !GetWriteOptions().GetEnableSamePageMerging()) {
             mask.emplace_back(true);
             locatorIndexes.emplace_back(iLocator++);
             continue;
@@ -1872,7 +1829,8 @@ void ROOT::Internal::RPagePersistentSink::CommitStagedClusters(std::span<RStaged
 
       fDescriptorBuilder.AddCluster(clusterBuilder.MoveDescriptor().Unwrap());
       fPrevClusterNEntries += cluster.fNEntries;
-      if (fNPagesInGroup > fOptions->GetClusterGroupPageThreshold() && fOptions->GetClusterGroupPageThreshold() > 0) {
+      const auto &writeOpts = GetWriteOptions();
+      if (fNPagesInGroup > writeOpts.GetClusterGroupPageThreshold() && writeOpts.GetClusterGroupPageThreshold() > 0) {
          CommitClusterGroup();
       }
    }

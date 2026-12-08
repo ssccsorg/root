@@ -47,6 +47,14 @@ private:
 public:
    typedef std::vector<REvePathMarkD> vPathMark_t;
 
+   /// A point where a path mark changed the momentum during Propagate(), and
+   /// the momentum the propagation continued with. The propagator keeps the
+   /// momentum with which it arrived at the point.
+   struct Kink_t {
+      Int_t fPoint;
+      REveVectorD fP;
+   };
+
    // Deprecated -- to be removed.
    enum EBreakProjectedTracks_e { kBPTDefault, kBPTAlways, kBPTNever };
 
@@ -61,11 +69,19 @@ protected:
    Int_t fLabel;           // Simulation label
    Int_t fIndex;           // Reconstruction index
    Int_t fStatus;          // Status-word, user-defined.
-   Bool_t fLockPoints;     // Lock points that are currently in - do nothing in MakeTrack().
    vPathMark_t fPathMarks; // REveVector of known points along the track
    Int_t fLastPMIdx;       ///<! Last path-mark index tried in track-propagation.
 
+   // Filled by MakeTrack() beside the points and fDirections, for drawing;
+   // empty for points that were not propagated. See BuildRenderData().
+   std::vector<Double_t> fPathLengths;       ///<! Path length at each point, 0 at the first.
+   std::vector<REveZLinesData::Kink> fKinks; ///<! Where a path mark changed the direction.
+
    REveTrackPropagator *fPropagator{nullptr}; // Pointer to shared render-style
+
+   // The points are MakeTrack()'s output.
+   using REveLine::SetNextPoint;
+   using REveLine::SetPoint;
 
 public:
    REveTrack();
@@ -85,6 +101,7 @@ public:
    virtual void SetPathMarks(const REveTrack &t);
 
    virtual void MakeTrack(Bool_t recurse = kTRUE);
+   Bool_t Propagate(REveTrackPropagator &rTP, std::vector<Kink_t> *kinks = nullptr);
 
    REveTrackPropagator *GetPropagator() const { return fPropagator; }
    Int_t GetLastPMIdx() const { return fLastPMIdx; }
@@ -118,8 +135,8 @@ public:
 
    void PrintPathMarks(); // *MENU*
 
-   void SetLockPoints(Bool_t l) { fLockPoints = l; }
-   Bool_t GetLockPoints() const { return fLockPoints; }
+   const std::vector<Double_t> &RefPathLengths() const { return fPathLengths; }
+   const std::vector<REveZLinesData::Kink> &RefKinks() const { return fKinks; }
 
    //-------------------------------------------------------------------
 
@@ -130,7 +147,7 @@ public:
 
    TClass *ProjectedClass(const REveProjection *p) const override;
 
-   Int_t WriteCoreJson(nlohmann::json &cj, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &cj, Int_t rnr_offset) override;
    void BuildRenderData() override;
 };
 
