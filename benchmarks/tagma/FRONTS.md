@@ -10,7 +10,7 @@ if it were the production number.
 | Claim | Evidence |
 | :--- | :--- |
 | O(1) addressing, unchanged APIs, byte-exact reads | the tagma gtests |
-| The read path beats the compressed baseline | `tagma_block_read.C`: compressed store 12.4 s, 572 MB/s, plain 14.6 s, against 177.4 s |
+| The read path beats the compressed baseline, on a medium slower than the decompressor | `tagma_block_read.C`: compressed store 12.4 s, 572 MB/s, plain 14.6 s, against 177.4 s. Warm, the same rows measure 12.5 s and 2.4 s, so the compression advantage belongs to the medium; the reading and its basis are in `result/reference.json` under `remeasure_2026_12_08.read_path_on_the_collection_store` |
 | Compression keeps the read path and shrinks the file | 7,082,290,985 to 2,897,372,833 bytes, 2.44x |
 | A read serves only the collections a selection enables | the scalar-only harness row, 4.2 s on the plain store |
 | A columnar store reads through the same leaves | the columnar io and tree gtests |

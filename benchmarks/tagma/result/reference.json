@@ -499,6 +499,37 @@
          "finding":
             "the baseline moves 7.2 MB of events and spends 1.6 to 2.3 s of cpu against 86 to 130 s of wall, so 97 to 99 percent of its wall is the wait on the medium. The spread across three runs at a constant file size is the medium's, not the file's. The coordinate rows serve the same events from a local store in 1 to 2 ms, and the comparison they support is the per-event request count, not a remote-store speedup."
       },
+      "read_path_on_the_collection_store": {
+         "note":
+            "tagma_block_read.C on the collection store built for the phase rows, the store FRONTS.md cites. The plain row is the mapping of a resident file; the compressed row decompresses 27,017 blocks of 262,144 bytes. No purge was run, so both rows are warm, and the cold regime is the one this section cannot re-take on this machine.",
+         "fixture": {
+            "payload_bytes": 7082290985,
+            "payload_bytes_expected": 7082290985,
+            "plain_file_bytes": 7082340016,
+            "compressed_file_bytes": 2897372849,
+            "blocks": 27017,
+            "block_bytes": 262144,
+            "ratio": 2.444,
+            "checksum": 333906101839,
+            "conversion_wall_s": 2009.626,
+            "compress_wall_s": 80.861
+         },
+         "rows": {
+            "plain_mapped": {
+               "wall_s": 2.401,
+               "bytes": 7082290985,
+               "MB_per_s": 2949.8
+            },
+            "block_compressed": {
+               "wall_s": 12.464,
+               "bytes": 7082290985,
+               "MB_per_s": 568.2
+            }
+         },
+         "finding":
+            "The compressed row reproduces the recorded 12.4 s and 572 MB/s, because decompression bounds it and the medium does not enter. The plain row does not reproduce the recorded 14.6 s: the recorded figure is 485 MB/s, which is a medium-bound read, while the mapping of a resident file serves at 2,949.8 MB/s. Warm, the compressed path is therefore 5.2 times slower than the mapping, and the compression advantage the Established table states is a cold-medium advantage. The recorded 14.6 s is read as a cold read; that reading is an inference from its throughput, since the cache state of that run was not recorded.",
+         "not_remeasured": "the cold regime, because purging the page cache needs root on this machine"
+      },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
          "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35.",
