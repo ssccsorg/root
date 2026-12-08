@@ -159,6 +159,7 @@
             "baseline 1.37 reads and 1.37 syscalls per event at 2,635 bytes per read against 1.00 and 1.00 at 2,560 bytes, and 0.00 syscalls on the mapped row"
       },
       "real_same_media_full": {
+         "superseded_by": "remeasure_2026_12_08",
          "note":
             "local NanoAOD file, all 2,315,223 events, cache disabled, sources warmed before each timed pass. Three steady-state runs; each row is a range over the runs.",
          "samples": [
@@ -257,6 +258,174 @@
             "not re-measured in this artifact. The row read the remote EOS file through the network plugin, and the media is the subject there rather than the read path. The superseded artifact recorded baseline 100.105 s wall at 1.160 s cpu, coordinate 0.002 s, coordinate_map 0.000 s over 2,000 events.",
          "remeasured": false
       }
+   },
+   "remeasure_2026_12_08": {
+      "tool": "benchmarks/tagma/tagma_bench.C",
+      "note":
+         "The full-file rows re-taken after the upstream merge moved the build to ROOT 6.43.01 and after the November read-path change (e28acabf2ce). This section replaces runs.real_same_media_full; no other row of this artifact is superseded, and the controls, RDataFrame, analysis, phases_2_6, step_2_dataset and front_2_columnar sections remain as recorded.",
+      "branch": "121-tagma-remeasure",
+      "commit": "2ddcfc8a919",
+      "timestamp": "20261208-131147",
+      "commit_note":
+         "The source state is the master merge of upstream at 2ddcfc8a919: 463 upstream commits, one conflict in tree/tree/test/CMakeLists.txt resolved by keeping both test registrations, and the tagma gtests and the io and tree test sets green on the merged build.",
+      "environment": {
+         "machine": "macOS (Apple Silicon), 10 cores, 32 GiB RAM, local out-of-source build root-build-tagma",
+         "build": "Release, treeplayer=ON, dataframe=ON, testing=ON, ssl=OFF, ROOT 6.43.01, builtin gtest",
+         "build_note":
+            "ssl=OFF because the system OpenSSL has no SSL component; LLVM_INCLUDE_DOCS and CLANG_INCLUDE_DOCS forced OFF because upstream deleted the llvm docs directories while the cache defaulted them ON. Neither setting reaches the local file read path.",
+         "dataset": "/Users/blackgene/Documents/nanoaod/cms_nanoaod_run2016g_file0.root",
+         "uncompressed": "/Users/blackgene/Documents/nanoaod/cms_nanoaod_uncompressed.root",
+         "store": "/Users/blackgene/Documents/nanoaod/tagma_store.bin"
+      },
+      "fixture_identity": {
+         "method":
+            "The dataset was downloaded again after the fixture was removed from the workstation, and both derived files were rebuilt from it. The sizes and the store checksum are compared against this artifact's own fixture, so the rows are measured on the same bytes rather than on a rebuilt approximation.",
+         "dataset_bytes": 2155974646,
+         "dataset_bytes_expected": 2155974646,
+         "uncompressed_bytes": 10862697517,
+         "uncompressed_bytes_expected": 10862697517,
+         "store_bytes": 5926970880,
+         "store_bytes_expected": 5926970880,
+         "store_checksum": 233262869086,
+         "store_checksum_expected": 233262869086,
+         "match": true,
+         "conversion_wall_s": {
+            "store": 361.38,
+            "uncompressed": 291.161,
+            "note": "provenance only, not a measured claim; this artifact reports 226.3 s for the store conversion"
+         }
+      },
+      "protocol": {
+         "warm":
+            "tagma_bench reads each local source through the page cache in an untimed pass before the timed pass (warm_cache=1, the default), so every row measures the read path against resident data.",
+         "order": "within a run the rows are measured in a fixed order: baseline, baseline_uncomp, coordinate, coordinate+map",
+         "samples": "three consecutive steady-state runs on 2026-12-08 in one session on the merged build; each row is a range over the three runs",
+         "checksum": "the served bytes of both coordinate rows match the conversion checksum 233,262,869,086 in every sampled run"
+      },
+      "samples": [
+         {
+            "baseline": 181.618,
+            "baseline_uncomp": 82.21,
+            "coordinate": 1.758,
+            "coordinate_map": 1.387
+         },
+         {
+            "baseline": 178.11,
+            "baseline_uncomp": 77.757,
+            "coordinate": 1.775,
+            "coordinate_map": 1.373
+         },
+         {
+            "baseline": 175.728,
+            "baseline_uncomp": 78.797,
+            "coordinate": 1.814,
+            "coordinate_map": 1.436
+         }
+      ],
+      "rows": {
+         "baseline": {
+            "wall_s": [
+               175.728,
+               181.618
+            ],
+            "cpu_s": [
+               175.19,
+               180.27
+            ],
+            "reads": 470131,
+            "tagma": 0,
+            "syscalls": 470131,
+            "bytes_moved": 2149961076,
+            "reads_per_event": 0.2,
+            "bytes_per_read": 4573.1,
+            "syscalls_per_event": 0.2
+         },
+         "baseline_uncomp": {
+            "wall_s": [
+               77.757,
+               82.21
+            ],
+            "cpu_s": [
+               66.76,
+               69.93
+            ],
+            "reads": 387007,
+            "tagma": 0,
+            "syscalls": 387007,
+            "bytes_moved": 10852850385,
+            "reads_per_event": 0.17,
+            "bytes_per_read": 28043.0,
+            "syscalls_per_event": 0.17
+         },
+         "coordinate": {
+            "wall_s": [
+               1.758,
+               1.814
+            ],
+            "cpu_s": [
+               1.76,
+               1.81
+            ],
+            "reads": 2315223,
+            "tagma": 2315223,
+            "syscalls": 2315223,
+            "bytes_moved": 5926970880,
+            "reads_per_event": 1.0,
+            "bytes_per_read": 2560.0,
+            "syscalls_per_event": 1.0
+         },
+         "coordinate_map": {
+            "wall_s": [
+               1.373,
+               1.436
+            ],
+            "cpu_s": [
+               1.37,
+               1.43
+            ],
+            "reads": 2315223,
+            "tagma": 2315223,
+            "syscalls": 0,
+            "bytes_moved": 5926970880,
+            "reads_per_event": 1.0,
+            "bytes_per_read": 2560.0,
+            "syscalls_per_event": 0.0
+         }
+      },
+      "derived_ratios": {
+         "baseline_vs_coordinate": [
+            96.87,
+            103.31
+         ],
+         "baseline_vs_coordinate_map": [
+            122.37,
+            130.94
+         ],
+         "baseline_vs_baseline_uncomp": [
+            2.21,
+            2.29
+         ],
+         "basis":
+            "per-run ratios from the three paired samples, reported as a range. The coordinate mean is 1.782 s and the mapped mean is 1.399 s against a baseline mean of 178.485 s, so the mean ratios are 100.2x and 127.6x.",
+         "superseded_build": {
+            "baseline_vs_coordinate": [
+               66.96,
+               69.13
+            ],
+            "baseline_vs_coordinate_map": [
+               116.57,
+               120.49
+            ],
+            "note":
+               "the same rows on the build this section supersedes. The coordinate row improved by about 35 percent and the mapped row by about 11 percent, while the baseline moved by less than 5 percent."
+         }
+      },
+      "notes": [
+         "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
+         "The cause of the coordinate improvement is not isolated. The candidates are the November field-narrowing change (e28acabf2ce) and the upstream merge that moved the build to ROOT 6.43.01. Separating them needs the same harness at 2ddcfc8a919 with the narrowing reverted, which this section does not do.",
+         "The baseline row is the control for the build difference, and it moved by less than 5 percent while the coordinate row moved by 35 percent, so the platform and the ROOT version do not explain the coordinate change on their own.",
+         "The reading is a warm-cache reading on one workstation. The remote regime, which the per-request count is aimed at, remains unmeasured and is listed under Needs infrastructure in FRONTS.md."
+      ]
    },
    "controls": {
       "note":
