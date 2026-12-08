@@ -34,14 +34,12 @@ elements into pages, without actually writing them onto disk or even serializing
 */
 class RPageNullSink : public ROOT::Internal::RPageSink {
    ROOT::DescriptorId_t fNColumns = 0;
+   ROOT::DescriptorId_t fNFields = 0;
    std::uint64_t fNBytesCurrentCluster = 0;
+   ROOT::NTupleSize_t fNCommittedEntries = 0;
 
 protected:
-   void InitImpl(ROOT::RNTupleModel &model) final
-   {
-      auto &fieldZero = ROOT::Internal::GetFieldZeroOfModel(model);
-      ConnectFields(fieldZero.GetMutableSubfields(), 0);
-   }
+   void InitImpl(ROOT::RNTupleModel &) final {}
    ROOT::Internal::RNTupleLink CommitDatasetImpl() final { return {}; }
 
 public:
@@ -49,30 +47,35 @@ public:
    {
    }
 
-   DescriptorId_t AddColumn(ROOT::DescriptorId_t, const ROOT::Internal::RColumn &) final { return fNColumns++; }
+   void CommitHeader() final {}
+
+   void BeginSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &) final {}
+   ROOT::Internal::RFieldDescriptorBuilder NewField() final
+   {
+      ROOT::Internal::RFieldDescriptorBuilder fieldBuilder;
+      fieldBuilder.FieldId(fNFields);
+      fNFields++;
+      return fieldBuilder;
+   }
+   void CommitField(ROOT::RFieldDescriptor) final {}
+   void CommitProjectedField(ROOT::DescriptorId_t, ROOT::RFieldDescriptor) final {}
+   ROOT::Internal::RColumnDescriptorBuilder NewColumn() final
+   {
+      ROOT::Internal::RColumnDescriptorBuilder columnBuilder;
+      columnBuilder.LogicalColumnId(fNColumns).PhysicalColumnId(fNColumns);
+      fNColumns++;
+      return columnBuilder;
+   }
+   void CommitColumn(ROOT::RColumnDescriptor) final {}
+   void CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &) final {}
 
    const ROOT::RNTupleDescriptor &GetDescriptor() const final
    {
       static ROOT::RNTupleDescriptor descriptor;
       return descriptor;
    }
+   ROOT::NTupleSize_t GetNCommittedEntries() const final { return fNCommittedEntries; }
 
-   void ConnectFields(const std::vector<ROOT::RFieldBase *> &fields, ROOT::NTupleSize_t firstEntry)
-   {
-      auto connectField = [&](ROOT::RFieldBase &f) {
-         ROOT::Internal::CallConnectPageSinkOnField(f, *this, firstEntry);
-      };
-      for (auto *f : fields) {
-         connectField(*f);
-         for (auto &descendant : *f) {
-            connectField(descendant);
-         }
-      }
-   }
-   void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &changeset, ROOT::NTupleSize_t firstEntry) final
-   {
-      ConnectFields(changeset.fAddedFields, firstEntry);
-   }
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &) final {}
 
    void CommitSuppressedColumn(DescriptorId_t) final {}
@@ -100,7 +103,12 @@ public:
       fNBytesCurrentCluster = 0;
       return stagedCluster;
    }
-   void CommitStagedClusters(std::span<RStagedCluster>) final {}
+   void CommitStagedClusters(std::span<RStagedCluster> clusters) final
+   {
+      for (const auto &cluster : clusters) {
+         fNCommittedEntries += cluster.fNEntries;
+      }
+   }
    void CommitClusterGroup() final {}
    void CommitAttributeSet(std::string_view, const ROOT::Internal::RNTupleLink &) final {}
 

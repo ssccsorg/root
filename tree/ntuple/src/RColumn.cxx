@@ -30,7 +30,23 @@ void ROOT::Internal::RWriteColumn::ConnectPageSink(ROOT::DescriptorId_t fieldId,
 
    fPageSink = &pageSink;
    fFirstElementIndex = firstElementIndex;
-   fOnDiskId = fPageSink->AddColumn(fieldId, *this);
+
+   auto columnBuilder = fPageSink->NewColumn();
+   fOnDiskId = columnBuilder.GetPhysicalColumnId();
+
+   columnBuilder.FieldId(fieldId)
+      .BitsOnStorage(GetBitsOnStorage())
+      .ValueRange(GetValueRange())
+      .Type(GetType())
+      .Index(GetIndex())
+      .RepresentationIndex(GetRepresentationIndex())
+      .FirstElementIndex(firstElementIndex);
+   // For late model extension, we assume that the primary column representation is the active one for the
+   // deferred range. All other representations are suppressed.
+   if (firstElementIndex > 0 && GetRepresentationIndex() > 0)
+      columnBuilder.SetSuppressedDeferred();
+   fPageSink->CommitColumn(columnBuilder.MoveDescriptor().Unwrap());
+
    fWritePage = fPageSink->ReservePage(*this, fInitialNElements);
    if (fWritePage.IsNull())
       throw RException(R__FAIL("page buffer memory budget too small"));
@@ -55,13 +71,13 @@ void ROOT::Internal::RWriteColumn::CommitSuppressed()
 void ROOT::Internal::RReadColumn::ConnectPageSource(ROOT::DescriptorId_t fieldId, RPageSource &pageSource)
 {
    fPageSource = &pageSource;
-   fOnDiskId = fPageSource->AddColumn(fieldId, *this);
+   fOnDiskId = fPageSource->AddColumn(fieldId, fIndex, fRepresentationIndex, fElement->GetIdentifier());
 }
 
 ROOT::Internal::RReadColumn::~RReadColumn()
 {
    if (fPageSource)
-      fPageSource->DropColumn(*this);
+      fPageSource->DropColumn(fOnDiskId, fElement->GetIdentifier());
 }
 
 bool ROOT::Internal::RReadColumn::TryMapPage(ROOT::NTupleSize_t globalIndex)

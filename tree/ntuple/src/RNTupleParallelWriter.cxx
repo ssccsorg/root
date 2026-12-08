@@ -29,9 +29,12 @@ namespace {
 
 using ROOT::DescriptorId_t;
 using ROOT::NTupleSize_t;
+using ROOT::RColumnDescriptor;
 using ROOT::RExtraTypeInfoDescriptor;
+using ROOT::RFieldDescriptor;
 using ROOT::RNTupleDescriptor;
-using ROOT::Internal::RColumn;
+using ROOT::Internal::RColumnDescriptorBuilder;
+using ROOT::Internal::RFieldDescriptorBuilder;
 using ROOT::Internal::RNTupleModelChangeset;
 using ROOT::Internal::RPage;
 using ROOT::Internal::RPageSink;
@@ -60,6 +63,9 @@ private:
    RPageSink *fInnerSink;
    std::mutex *fMutex;
 
+   ROOT::DescriptorId_t fNColumns = 0;
+   ROOT::DescriptorId_t fNFields = 0;
+
    void InitImpl(ROOT::RNTupleModel &) final {}
    ROOT::Internal::RNTupleLink CommitDatasetImpl() final
    {
@@ -77,13 +83,41 @@ public:
    RPageSynchronizingSink(const RPageSynchronizingSink &) = delete;
    RPageSynchronizingSink &operator=(const RPageSynchronizingSink &) = delete;
 
+   void CommitHeader() final {}
+
    const RNTupleDescriptor &GetDescriptor() const final { return fInnerSink->GetDescriptor(); }
 
-   DescriptorId_t AddColumn(DescriptorId_t, const RColumn &) final { return ROOT::kInvalidDescriptorId; }
-   void UpdateSchema(const RNTupleModelChangeset &, NTupleSize_t) final
+   // TODO(jblomer): we issue field and column IDs sequentially, which matches the persistent sink's mechanism.
+   // Since the models are clones of each other, pages are committed to the intended column IDs.
+   // A perhaps more robust mechanism would be searching for the columns in the underlying sink's descriptor.
+   // This would currently break the null sink as an underlying sink though.
+
+   ROOT::NTupleSize_t GetNCommittedEntries() const final { return 0; }
+   void BeginSchemaUpdate(const RNTupleModelChangeset &) final
    {
-      throw ROOT::RException(R__FAIL("UpdateSchema not supported via RPageSynchronizingSink"));
+      if (IsInitialized()) {
+         throw ROOT::RException(R__FAIL("The parallel writer does not support late model extension"));
+      }
    }
+   RFieldDescriptorBuilder NewField() final
+   {
+      ROOT::Internal::RFieldDescriptorBuilder fieldBuilder;
+      fieldBuilder.FieldId(fNFields);
+      fNFields++;
+      return fieldBuilder;
+   }
+   void CommitField(RFieldDescriptor) final {}
+   void CommitProjectedField(DescriptorId_t, RFieldDescriptor) final {}
+   RColumnDescriptorBuilder NewColumn() final
+   {
+      ROOT::Internal::RColumnDescriptorBuilder columnBuilder;
+      columnBuilder.LogicalColumnId(fNColumns).PhysicalColumnId(fNColumns);
+      fNColumns++;
+      return columnBuilder;
+   }
+   void CommitColumn(RColumnDescriptor) final {}
+   void CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &) final {}
+
    void UpdateExtraTypeInfo(const RExtraTypeInfoDescriptor &) final
    {
       throw ROOT::RException(R__FAIL("UpdateExtraTypeInfo not supported via RPageSynchronizingSink"));

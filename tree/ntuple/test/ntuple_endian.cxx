@@ -20,13 +20,17 @@
 #include <memory>
 #include <vector>
 
+using ROOT::DescriptorId_t;
 using ROOT::ENTupleColumnType;
 using ROOT::NTupleSize_t;
+using ROOT::RColumnDescriptor;
+using ROOT::RFieldDescriptor;
 using ROOT::RNTupleDescriptor;
 using ROOT::RNTupleModel;
 using ROOT::Internal::RCluster;
-using ROOT::Internal::RColumn;
+using ROOT::Internal::RColumnDescriptorBuilder;
 using ROOT::Internal::RColumnElementBase;
+using ROOT::Internal::RFieldDescriptorBuilder;
 using ROOT::Internal::RPage;
 using ROOT::Internal::RPageRef;
 using ROOT::Internal::RPageSink;
@@ -38,19 +42,23 @@ protected:
    const RColumnElementBase &fElement;
    std::vector<ROOT::Internal::RSealedPage> fPages;
 
-   ROOT::DescriptorId_t AddColumn(ROOT::DescriptorId_t, const ROOT::Internal::RColumn &) final
-   {
-      return ROOT::kInvalidDescriptorId;
-   }
+   void BeginSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &) final {}
+   RFieldDescriptorBuilder NewField() final { return RFieldDescriptorBuilder(); }
+   void CommitField(RFieldDescriptor) final {}
+   void CommitProjectedField(DescriptorId_t, RFieldDescriptor) final {}
+   RColumnDescriptorBuilder NewColumn() final { return RColumnDescriptorBuilder(); }
+   void CommitColumn(RColumnDescriptor) final {}
+   void CommitSchemaUpdate(const ROOT::Internal::RNTupleModelChangeset &) final {}
 
    const RNTupleDescriptor &GetDescriptor() const final
    {
       static RNTupleDescriptor descriptor;
       return descriptor;
    }
+   ROOT::NTupleSize_t GetNCommittedEntries() const final { return 0; }
 
    void InitImpl(RNTupleModel &) final {}
-   void UpdateSchema(const ROOT::Internal::RNTupleModelChangeset &, NTupleSize_t) final {}
+   void CommitHeader() final {}
    void UpdateExtraTypeInfo(const ROOT::RExtraTypeInfoDescriptor &) final {}
    void CommitSuppressedColumn(ROOT::DescriptorId_t) final {}
    void CommitSealedPage(ROOT::DescriptorId_t, const ROOT::Internal::RSealedPage &) final {}
