@@ -254,9 +254,9 @@
          }
       },
       "real_remote_2k": {
+         "superseded_by": "remeasure_2026_12_08.real_remote_2k",
          "note":
-            "not re-measured in this artifact. The row read the remote EOS file through the network plugin, and the media is the subject there rather than the read path. The superseded artifact recorded baseline 100.105 s wall at 1.160 s cpu, coordinate 0.002 s, coordinate_map 0.000 s over 2,000 events.",
-         "remeasured": false
+            "this artifact recorded the row as not re-measured. The rows now live in remeasure_2026_12_08.real_remote_2k; the superseded artifact recorded baseline 100.105 s wall at 1.160 s cpu, coordinate 0.002 s, coordinate_map 0.000 s over 2,000 events."
       }
    },
    "remeasure_2026_12_08": {
@@ -419,6 +419,85 @@
             "note":
                "the same rows on the build this section supersedes. The coordinate row improved by about 35 percent and the mapped row by about 11 percent, while the baseline moved by less than 5 percent."
          }
+      },
+      "real_remote_2k": {
+         "note":
+            "the remote EOS file through the network plugin, 2,000 events, cache disabled, three runs on 2026-12-08. The coordinate rows read the local 5 MB pattern store the harness writes from the same events, so the comparison is the baseline's per-event request cost against an addressed local read, and the medium is the subject.",
+         "samples": [
+            {
+               "baseline": 85.863,
+               "baseline_cpu": 1.56,
+               "coordinate": 0.002,
+               "coordinate_map": 0.001
+            },
+            {
+               "baseline": 130.285,
+               "baseline_cpu": 2.26,
+               "coordinate": 0.001,
+               "coordinate_map": 0.001
+            },
+            {
+               "baseline": 108.834,
+               "baseline_cpu": 2.14,
+               "coordinate": 0.002,
+               "coordinate_map": 0.001
+            }
+         ],
+         "rows": {
+            "baseline": {
+               "wall_s": [
+                  85.863,
+                  130.285
+               ],
+               "cpu_s": [
+                  1.56,
+                  2.26
+               ],
+               "reads": 2737,
+               "tagma": 0,
+               "syscalls": 0,
+               "bytes_moved": 7212601,
+               "reads_per_event": 1.37,
+               "bytes_per_read": 2635.2,
+               "syscalls_per_event": 0.0
+            },
+            "coordinate": {
+               "wall_s": [
+                  0.001,
+                  0.002
+               ],
+               "cpu_s": [
+                  0.0,
+                  0.0
+               ],
+               "reads": 2000,
+               "tagma": 2000,
+               "syscalls": 2000,
+               "bytes_moved": 5120000,
+               "reads_per_event": 1.0,
+               "bytes_per_read": 2560.0,
+               "syscalls_per_event": 1.0
+            },
+            "coordinate_map": {
+               "wall_s": [
+                  0.001,
+                  0.001
+               ],
+               "cpu_s": [
+                  0.0,
+                  0.0
+               ],
+               "reads": 2000,
+               "tagma": 2000,
+               "syscalls": 0,
+               "bytes_moved": 5120000,
+               "reads_per_event": 1.0,
+               "bytes_per_read": 2560.0,
+               "syscalls_per_event": 0.0
+            }
+         },
+         "finding":
+            "the baseline moves 7.2 MB of events and spends 1.6 to 2.3 s of cpu against 86 to 130 s of wall, so 97 to 99 percent of its wall is the wait on the medium. The spread across three runs at a constant file size is the medium's, not the file's. The coordinate rows serve the same events from a local store in 1 to 2 ms, and the comparison they support is the per-event request count, not a remote-store speedup."
       },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
