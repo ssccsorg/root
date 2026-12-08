@@ -577,6 +577,51 @@
          "finding":
             "The compressed row reproduces the recorded 12.4 s and 572 MB/s and is regime-insensitive: 12.464 s warm against 12.691 to 12.978 s cold, because decompression bounds it and the medium barely enters. The plain row reproduces the recorded 14.6 s and 485 MB/s cold, 14.692 s at 482.1 MB/s, and runs at 1.178 to 2.401 s warm. The recorded 14.6 s is therefore confirmed as a cold read by measurement, not only by its throughput. The compression advantage exists on a medium slower than the decompressor, 12.7 against 14.7 s cold; warm, it reverses, 12.5 against 1.2 s."
       },
+      "threads": {
+         "tool": "tagma_mt.C",
+         "note":
+            "one run per thread count on the merged build, the collection store over its compressed form, every worker with its own file object and a disjoint range, the baseline with no branch addresses, so all rows move the data with no field copy. The 32 MB cache row is the configuration a production job uses.",
+         "rows": [
+            {
+               "threads": 1,
+               "store_s": 12.806,
+               "store_mb_s": 553.1,
+               "baseline_s": 184.333,
+               "baseline_cache_s": 179.294,
+               "baseline_over_store": 14.39,
+               "baseline_cache_over_store": 14.0
+            },
+            {
+               "threads": 2,
+               "store_s": 9.429,
+               "store_mb_s": 751.1,
+               "baseline_s": 90.915,
+               "baseline_cache_s": 91.992,
+               "baseline_over_store": 9.64,
+               "baseline_cache_over_store": 9.76
+            },
+            {
+               "threads": 4,
+               "store_s": 5.138,
+               "store_mb_s": 1378.3,
+               "baseline_s": 49.21,
+               "baseline_cache_s": 50.642,
+               "baseline_over_store": 9.58,
+               "baseline_cache_over_store": 9.86
+            },
+            {
+               "threads": 8,
+               "store_s": 2.661,
+               "store_mb_s": 2661.2,
+               "baseline_s": 32.615,
+               "baseline_cache_s": 43.948,
+               "baseline_over_store": 12.26,
+               "baseline_cache_over_store": 16.51
+            }
+         ],
+         "reading":
+            "the store scales 4.81 times over eight threads against the baseline's 5.65, so the lead narrows from 14.4 to 12.3 rather than widening, which is the shape the recorded row reported. The 8-thread cache row is the one cell that disagrees, 43.9 s against 32.2 s, and it moves the cache ratio from 11.2 to 16.5; it is a single run and its condition is not established."
+      },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
          "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35.",
@@ -762,6 +807,7 @@
       },
       "threads": {
          "tool": "tagma_mt.C",
+         "superseded_by": "remeasure_2026_12_08.threads",
          "layer":
             "every worker with its own file object and a disjoint range; the store row reads the whole payload through the block source, the baseline rows drive GetEntry with no branch addresses, so all rows move the data with no field copy",
          "rows": {
