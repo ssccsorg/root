@@ -7,7 +7,10 @@ fi
 
 echo "Running clang-format from $TRAVIS_PULL_REQUEST_BRANCH against branch $TRAVIS_BRANCH, with hash $MERGE_BASE"
 clang-format --version
-COMMIT_FILES=$(git diff --name-status $MERGE_BASE | grep -i -v '.mjs$' | grep -i -v LinkDef | grep -v -E '^D[[:space:]]+' | sed -E 's,^.[[:space:]]+,,')
+# The JSON result artifacts the fork keeps under benchmarks/tagma/result are data, not
+# sources to format, and a shell script is not a clang-format target either; upstream has
+# no counterpart for the JSON artifacts.
+COMMIT_FILES=$(git diff --name-status $MERGE_BASE | grep -i -v '.mjs$' | grep -i -v LinkDef | grep -i -v -E '\.(json|sh)$' | grep -v -E '^D[[:space:]]+' | sed -E 's,^.[[:space:]]+,,')
 
 RESULT_OUTPUT="no modified files to format"
 if [ ! -z "$COMMIT_FILES" ]; then
