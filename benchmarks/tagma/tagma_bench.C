@@ -8,8 +8,10 @@
 // summary.
 //
 // Usage:
-//   root -l -b -q 'tagma_bench.C()'                        the entry-layer run
+//   root -l -b -q 'tagma_bench.C()'                        the synthetic mechanism,
+//                                                          20,000 events, no store
 //   root -l -b -q 'tagma_bench.C("open.root","Events",-1,2560,3,1,"plain.bin")'
+//                                                          the entry-layer run
 // and each tool on its own:
 //   root -l -b -q 'tagma_harness.C()'                      the harness
 //   root -l -b -q 'tagma_block_read.C("store.bin")'        a read path alone
