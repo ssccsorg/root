@@ -672,6 +672,41 @@
          "reading":
             "The scalar-only row reproduces the recorded 4.2 s at 4.29 s, 45.0 times the baseline. The whole-event row is 137.656 s against a baseline of 192.947 s, 1.40 times, so delivery decides that comparison as the record said. The delivery cost is 57.6 microseconds per event, 133.366 s over 2,315,223 events, against the roughly 46 to 49 the record derived; the baseline itself moved 9 percent slower than the recorded 176.7 s, so the machine accounts for part of the difference and the delivery reading stays inside 20 percent."
       },
+      "analysis": {
+         "status": "not re-taken; the timing of both attempts is retracted",
+         "recorded_rows_standing": {
+            "analysis_baseline_s": 180.3,
+            "analysis_coordinate_s": 123.4,
+            "selected": 20861,
+            "hist_mean": 132.696
+         },
+         "attempts": [
+            {
+               "entries": 2315223,
+               "analysis_baseline_s": 189.065,
+               "analysis_coordinate_s": 8252.689,
+               "selected": 20861,
+               "hist_mean": 132.696,
+               "match": true
+            },
+            {
+               "entries": 20000,
+               "analysis_baseline_s": 8.114,
+               "analysis_coordinate_s": 5.041,
+               "process_wall_s": 923.4,
+               "process_user_s": 16.45,
+               "process_sys_s": 0.97,
+               "selected": 112,
+               "match": true
+            }
+         ],
+         "why":
+            "Time Machine reported Running = 1 while the rebuilt fixtures were new, and syspolicyd and XProtectService were scanning them: load average 11 to 25 on ten cores, swap in use and 65 MB of free pages. The 20,000-event run took 15 minutes of wall against 16 seconds of cpu, so its rows measure contention rather than the read path. The full-scale analysis_coordinate at 8,252 s is two orders from the recorded 123.4 s and is discarded rather than explained.",
+         "what_did_reproduce":
+            "the analysis result itself: selected 20,861 and histogram mean 132.696 at full scale, and 112 at the sample, with analysis_match yes. Only the timing is unusable, which separates the correctness of the store from the timing of the attempt.",
+         "condition":
+            "the pair needs a quiet machine, either after the backup finishes or with the fixture directory excluded from Time Machine and Spotlight"
+      },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
          "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35.",
