@@ -62,16 +62,16 @@ by row, is the master
 block at the top of `tagma_harness.C`, and `FRONTS.md` holds the open fronts.
 
 Conclusion: the store's win is structural and it lives in event-selected
-access. The entry rows read the whole event, the fields delivered, in 0.101 s
-scattered against 0.109 s sequential over 2,000 events, while the cache-disabled
-baseline pays 683 requests per event in the scattered order, 202.2 s, which is
-2,000 times, or 345 times for the block-compressed store. The penalty behind the
-baseline's number is a basket boundary, measured, not a slope. On a scan the
-read path is 12 to 14 times ahead, a whole-event read is 1.5 times because the
-entry layer dominates, and a narrow column selection is upstream's below the
-column crossover, near 42 scalar columns for the read path and near 810 with
-delivery. O(128), multi-TB, and the remote medium remain extrapolations, not
-measurements.
+access. The entry rows read the whole event, the fields delivered, in 0.108 s
+scattered against 0.107 s sequential over 2,000 events, while the cache-disabled
+baseline pays 683 requests per event in the scattered order, 204.0 s, which is
+about 1,890 times, or about 360 times for the block-compressed store. The
+penalty behind the baseline's number is a basket boundary, measured, not a
+slope. On a scan the read path is about 14 times ahead, a whole-event read is
+1.40 times because the entry layer dominates, and a narrow column selection is
+upstream's below the column crossover, near 42 scalar columns for the read path
+and near 960 with delivery. O(128), multi-TB, and
+the remote medium remain extrapolations, not measurements.
 
 Arguments: `tagma_bench(url, tree_name, max_entries, record_size,
 nscatter, disable_cache)`. An empty `url` selects the synthetic source;
@@ -213,8 +213,8 @@ and defaults to on. Every row then measures the read path against resident
 data, which is what makes the rows comparable: without the pass the row order
 decides the result, because a pass over the uncompressed rewrite evicts the
 store. The same comparison measured the coordinate row at 2.79 s, 3.56 s and
-4.05 s across unwarmed runs, and at 2.71 s to 2.81 s with the pass on, while
-the mapped row moved from 1.06 s to 1.55 s to 1.61 s. Pass 0 to measure the
+4.05 s across unwarmed runs, and at 1.758 s to 1.814 s with the pass on, while
+the mapped row moved from 1.06 s to 1.373 s to 1.436 s. Pass 0 to measure the
 medium instead, and read the rows as a sequence in that case.
 
 A remote URL is never warmed. Its access cost is what the remote row is about,

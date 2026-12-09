@@ -10,7 +10,7 @@ if it were the production number.
 | Claim | Evidence |
 | :--- | :--- |
 | O(1) addressing, unchanged APIs, byte-exact reads | the tagma gtests |
-| The read path beats the compressed baseline, on a medium slower than the decompressor | `tagma_block_read.C`: compressed store 12.4 s, 572 MB/s, plain 14.6 s, against 177.4 s. Re-taken, three samples a regime: cold, 12.7 s against 14.7 s; warm, 12.5 s against 1.2 s. The compression advantage belongs to the medium; the rows and their basis are in `result/reference.json` under `remeasure_2026_12_08.read_path_on_the_collection_store` |
+| The read path beats the compressed baseline on a medium slower than the decompressor, and loses on a resident file | `tagma_block_read.C`: re-taken, three samples a regime: cold, compressed 12.7 s against plain 14.7 s; warm, compressed 12.5 s against plain 1.2 to 2.4 s. The recorded row, 12.4 s at 572 MB/s against 14.6 s and the baseline's 177.4 s, is reproduced. The compression advantage belongs to the medium; the rows and their basis are in `result/reference.json` under `remeasure_2026_12_08.read_path_on_the_collection_store` |
 | Compression keeps the read path and shrinks the file | 7,082,290,985 to 2,897,372,849 bytes, 2.444x; the recorded build was 16 bytes smaller and the difference is unattributed (`result/reference.json`, `remeasure_2026_12_08.read_path_on_the_collection_store`) |
 | A read serves only the collections a selection enables | the scalar-only harness row, 4.29 s on the plain collection store against 4.2 s recorded (`remeasure_2026_12_08.collection_store_entry_rows`) |
 | A columnar store reads through the same leaves | the columnar io and tree gtests |
@@ -121,20 +121,21 @@ job uses.
 
 | threads | store_s | store_MB/s | base_s | base+cache_s | base/store |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 13.04 | 543 | 186.4 | 183.8 | 14.3 |
-| 2 | 9.86 | 718 | 93.7 | 92.7 | 9.5 |
-| 4 | 5.32 | 1331 | 50.3 | 53.7 | 9.4 |
-| 8 | 2.86 | 2481 | 31.9 | 32.2 | 11.2 |
+| 1 | 12.81 | 553 | 184.3 | 179.3 | 14.4 |
+| 2 | 9.43 | 751 | 90.9 | 92.0 | 9.6 |
+| 4 | 5.14 | 1378 | 49.2 | 50.6 | 9.6 |
+| 8 | 2.66 | 2661 | 32.6 | 43.9 | 12.3 |
 
-Both scale, and the store scales 4.6 times over eight threads against the
-baseline's 5.8, so the store's lead narrows from 14.3 to 11.2 times rather than
-widening. That is the expected shape: the store is bandwidth bound, 543 to
-2481 MB/s being sublinear on eight cores, while the cache-less baseline is I/O
+Both scale, and the store scales 4.81 times over eight threads against the
+baseline's 5.65, so the store's lead narrows from 14.4 to 12.3 times rather than
+widening. That is the expected shape: the store is bandwidth bound, 553 to
+2661 MB/s being sublinear on eight cores, while the cache-less baseline is I/O
 bound and parallelizes well.
 
-The cache neither helps nor hurts, 183.8 s against 186.4 at one thread and
-32.2 against 31.9 at eight, because each worker reads a contiguous range and
-the cache is redundant under sequential access. The concern that threads
+The cache stays within three percent of the cache-less row at one through four
+threads, where each worker reads a contiguous range and the cache is redundant
+under sequential access, and it departs at eight, 43.9 s against 32.6, a single
+run whose condition the record does not establish. The concern that threads
 degrade a shared cache is therefore not reproduced here; a shared cache or a
 scattered, remote pattern would be needed to test it, and that pairing is open.
 The assumption that more threads would widen the store's lead is not supported
@@ -151,7 +152,7 @@ needs the machine.
 Today a read decodes the blocks of the selected collections, and within a
 collection the whole slice, so the store is column independent: its read path
 crosses the RDataFrame ramp near 42 scalar columns and its whole-event row,
-delivery included, near 810, so upstream wins on any selection that reads a
+delivery included, near 960, so upstream wins on any selection that reads a
 small fraction of the event, below those crossovers. The
 layout is event major, one index record per event and its packed slice after
 it, so a block of the data region holds many events of one collection range and
@@ -297,8 +298,8 @@ the tie into a win, and the same rows on a store the page cache cannot hold.
 
 ### 3. The delivery layer
 
-The whole-event row costs about 50 microseconds per event in the branch
-machinery, against 12.4 s of read path in a 120 s row on the plain store. The
+The whole-event row costs 57.6 microseconds per event in the branch
+machinery, against 12.5 s of read path in a 138 s row on the plain store. The
 read path is won; the delivery is not. Fewer fields copied and a cheaper copy
 per field are straight wins, and they matter for an analysis that reads most of
 the event. The figure is a single-file figure: over a shard at dataset scale
@@ -319,7 +320,7 @@ and event-selected access.
 
 The entry layer over one shard costs 54.5 microseconds per grid cell over the
 first 2,000 cells and 78.9 over 368,008, same shard, same warmed state, and the
-rise is not attributed. It is what gives the single-file 50 microsecond
+rise is not attributed. It is what gives the single-file 57.6 microsecond
 delivery figure its scale condition.
 
 ## Needs infrastructure

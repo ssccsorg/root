@@ -46,13 +46,13 @@
 //
 // Full dataset, same medium (local disk), cache-disabled baseline:
 //   path              wall_s        cpu_s         reads/ev  syscalls/ev  bytes/read    MB/s
-//   baseline          187.0-188.2   183.6-185.9   0.20      0.20         4,573         11.5
-//   baseline_uncomp    81.1-85.7     74.1-74.7   0.17      0.17        28,043        133.8
-//   coordinate          2.71-2.81     2.69-2.73   1.00      1.00         2,560      2,190.1  (66.9-69.1x)
-//   coordinate+map      1.55-1.61     1.54-1.58   1.00      0.00         2,560      3,819.1  (116.6-120.5x)
+//   baseline          175.7-181.6   175.2-180.3   0.20      0.20         4,573         11.8-12.2
+//   baseline_uncomp    77.8-82.2     66.8-69.9   0.17      0.17        28,043        132.0-139.6
+//   coordinate          1.758-1.814   1.76-1.81   1.00      1.00         2,560      3,267-3,371  (96.9-103.3x)
+//   coordinate+map      1.373-1.436   1.37-1.43   1.00      0.00         2,560      4,127-4,317  (122.4-130.9x)
 //   served_checksum: match (233262869086) in every run
 //
-// Decompression removal, baseline over baseline_uncomp: 2.20-2.31x.
+// Decompression removal, baseline over baseline_uncomp: 2.21-2.29x.
 // The payload-equal rows (uncompressed with the store's columns active,
 // 35.935 s, 3.4 percent more bytes than the store) put the store at 13.1x,
 // or 22.8x mapped. ROOT's best configuration for that payload (the same
@@ -63,14 +63,14 @@
 //
 // Analysis workload (MET_pt above 100 GeV and at least one muon, MET_pt
 // histogram), full dataset, same session as the rows above:
-//   analysis_baseline    187.9 s, selected 20,861, histogram mean 132.696
-//   analysis_coordinate    2.72 s, selected 20,861, histogram mean 132.696  (69.2x)
+//   analysis_baseline    186.9 s, selected 20,861, histogram mean 132.696
+//   analysis_coordinate    2.36 s, selected 20,861, histogram mean 132.696  (79.2x)
 //   analysis_match: yes
-// The store spends 2.715 s on those two columns against 2.698 s on the whole
+// The store spends 1.782 s on those two columns, the same as on the whole
 // record, which is its column independence. RDataFrame on the same file, on
 // a warm cache: entries only 0.030 s, one column 0.488 s, those two columns
 // 0.558 s, the store's 44 scalar columns 10.849 s. ROOT's column-selective
-// reader leads below about 11 columns, or about 6 with the store mapped. That
+// reader leads below about 7 columns, or about 6 with the store mapped. That
 // is the store's weakest case and it is stated as such.
 //
 // Baseline with the TTreeCache enabled (10,000 events): 8 read calls,
@@ -102,18 +102,25 @@
 //   coordinate         10.2  4,630,378    4,630,378   7,082,290,985   2.00       1,530    697.2
 //   coordinate+map      8.3  4,630,378            0   7,082,290,985   2.00       1,530    854.7
 //
+// This table is the run of this section. The rows taken again afterwards are
+// under remeasure_2026_12_08 in result/reference.json, and their values are the
+// ones the summary above and the prose below carry: baseline 192.9, the
+// uncompressed control 77.7, the whole event 137.7 mapped 134.5, the index
+// record alone 4.29. The read path with no delivery, 10.2 and 8.3, was not
+// taken again.
+//
 // The rows read the store's record and slice only, the shape of the
 // fixed-width rows. Driving the branches a whole-event schema materializes
-// adds about 50 microseconds per event: the same coordinate row with the
-// branches active runs 117.6 s, and the analysis workload 123.4 s against
-// the baseline's 180.3 s, so delivery, not the read path, decides that
-// comparison. The store reads the whole slice whatever the selection, so it
+// adds 57.6 microseconds per event: the same coordinate row with the
+// branches active runs 137.656 s against the baseline's 192.947 s, 1.40
+// times, so delivery, not the read path, decides that comparison. The store
+// reads the whole slice whatever the selection, so it
 // is column-independent: against RDataFrame on the same file with a warm
 // cache, the column sum runs 0.132 s at one column, 1.716 s at eight,
 // 7.411 s at 32, 16.806 s at 64 and 139.798 s at the whole 974 scalar
 // columns. The store's fixed 10.2 s read path crosses that ramp near 42
-// columns, against about 11 for the fixed-width store; the same first-order
-// interpolation puts the whole-event row, 117.6 s, near 810 columns. Upstream
+// columns, against about 7 for the fixed-width store; the same first-order
+// interpolation puts the whole-event row, 137.7 s, near 960 columns. Upstream
 // therefore leads on any selection that reads a small fraction of the event,
 // and the store leads from the whole-event read on.
 //
@@ -121,13 +128,14 @@
 // for the mode-0 projection.
 //
 // The same payload as a block-compressed store (tagma_compress.C, 256 KB
-// blocks, zlib level 1): 7,082,290,985 to 2,897,372,833 bytes, 2.44 times, in
-// 75.4 s over 27,017 blocks. The read path on its own (tagma_block_read.C, the
-// whole payload through the byte source with no entry layer) is 12.4 s at
-// 572 MB/s, against the plain store's 14.6 s and the baseline's 177.4 s, so
-// compression keeps the read-path advantage and shrinks the file. The
-// whole-event row with the branches active, 197.6 s, is the delivery layer and
-// not the read path.
+// blocks, zlib level 1): 7,082,290,985 to 2,897,372,849 bytes, 2.44 times, in
+// 80.9 s over 27,017 blocks. The read path on its own (tagma_block_read.C, the
+// whole payload through the byte source with no entry layer) is 12.5 s at
+// 568 MB/s warm and 12.7 to 13.0 s cold, against the plain store's 1.2 to 2.4 s
+// warm and 8.4 to 14.8 s cold and the baseline's 175.7 to 181.6 s, so
+// compression wins on a medium slower than the decompressor and reverses on a
+// resident file. The whole-event row with the branches active, 137.656 s, is
+// the delivery layer and not the read path.
 //
 // Event-selected reads (tagma_scatter.C), the pattern the work is aimed at: the
 // same events read in list order rather than a scan, 2,000 events, same medium,
@@ -141,26 +149,27 @@
 //   order       row                    seconds    reads       reads/event
 //   sequential  store mapped             0.003    2,000       1.00
 //   sequential  store block              0.005    2,000       1.00
-//   sequential  store entry              0.109    4,000       2.00
-//   sequential  store block entry        0.182    4,000       2.00
-//   sequential  baseline                 0.453        7       0.004
+//   sequential  store entry              0.107    4,000       2.00
+//   sequential  store block entry        0.185    4,000       2.00
+//   sequential  baseline                 0.445        7       0.004
 //   sequential  baseline+cache           0.468       16       0.008
 //   scattered   store mapped             0.000    2,000       1.00
-//   scattered   store block              0.031    2,000       1.00
-//   scattered   store entry              0.101    4,000       2.00
-//   scattered   store block entry        0.586    4,000       2.00
-//   scattered   baseline               202.209  1,365,153     682.6
-//   scattered   baseline+cache         204.010       16       0.008
+//   scattered   store block              0.030    2,000       1.00
+//   scattered   store entry              0.108    4,000       2.00
+//   scattered   store block entry        0.569    4,000       2.00
+//   scattered   baseline               203.994  1,365,153     682.6
+//   scattered   baseline+cache         200.005       16       0.008
 // The entry rows settle the claim: reading the whole event, the index record
-// and the slice with the fields delivered, costs 0.101 s scattered against
-// 0.109 s sequential, so the store's cost does not move with the order, while
+// and the slice with the fields delivered, costs 0.108 s scattered against
+// 0.107 s sequential, so the store's cost does not move with the order, while
 // the baseline pays 682.6 requests per event scattered against 0.004 over a
-// scan. That is 50 microseconds per event of delivery, the figure the scan rows
-// measure too, and 2,000 times the baseline's 202.2 s over the same 2,000
-// events, payload for payload. The compressed store, whose read decompresses
-// the 8 KB block a record falls in, is at 0.586 s, 345 times. The cache is not
-// the answer under scatter: a 64 MB TTreeCache collapses the read calls to 16
-// and leaves the time where it was, 204.0 s against 202.2.
+// scan. That is 57.6 microseconds per event of delivery, the figure the scan
+// rows measure too, and about 1,890 times the baseline's 204.0 s over the same
+// 2,000 events, payload for payload. The compressed store, whose read
+// decompresses the 8 KB block a record falls in, is at 0.569 s, about 360
+// times. The cache is not the answer under scatter: a 64 MB TTreeCache
+// collapses the read calls to 16 and leaves the time where it was, 200.0 s
+// against 204.0.
 //
 // The scatter penalty is a basket-boundary effect, not a slope. The first
 // basket of the measured file covers entries 0 to 999, and a scattered list
@@ -183,17 +192,17 @@
 // disjoint range, the store row through the byte source and the baseline row
 // through GetEntry with no branch addresses, on the same disk, one run.
 //   threads  store_s  store_MB/s  base_s  base+cache_s  base/store
-//   1         13.04       543      186.4     183.8        14.3
-//   2          9.86       718       93.7      92.7         9.5
-//   4          5.32      1331       50.3      53.7         9.4
-//   8          2.86      2481       31.9      32.2        11.2
-// Both scale, the store 4.6 times and the cache-less baseline 5.8 over eight
-// threads, so the store's lead narrows from 14.3 to 11.2 rather than widening:
-// the store is bandwidth bound and the baseline I/O bound. The cache neither
-// helps nor hurts, 183.8 s against 186.4 at one thread and 32.2 against 31.9 at
-// eight, because each worker reads a contiguous range and the cache is
-// redundant under sequential access. This machine has ten cores, so the row
-// ends at eight and O(128) is an extrapolation.
+//   1         12.81       553      184.3     179.3        14.4
+//   2          9.43       751       90.9      92.0         9.6
+//   4          5.14      1378       49.2      50.6         9.6
+//   8          2.66      2661       32.6      43.9        12.3
+// Both scale, the store 4.81 times and the cache-less baseline 5.65 over eight
+// threads, so the store's lead narrows from 14.4 to 12.3 rather than widening:
+// the store is bandwidth bound and the baseline I/O bound. The cache stays
+// within three percent of the cache-less row at one through four threads and
+// departs at eight, 43.9 s against 32.6, a single run whose condition the
+// record does not establish. This machine has ten cores, so the row ends at
+// eight and O(128) is an extrapolation.
 //
 // Dataset level (tagma_shard.C, tagma_root_shard.C, tagma_dataset_bench.C),
 // ssccs #121 step 2: whether a coordinate can address a dataset rather than one
@@ -222,7 +231,7 @@
 // over the same run, 29.0 s against 10.3 s over 281,515 events, and its
 // per-cell cost rises with the scale of the walk: 54.5 microseconds over the
 // first 2,000 cells against 78.9 over 368,008, a rise this run does not
-// attribute. The 50 microsecond delivery figure in this record is therefore a
+// attribute. The 57.6 microsecond delivery figure in this record is therefore a
 // single-file figure, and that scale condition attaches to it. The dataset's
 // run and lumi axes are slots while the record carries the physical values.
 // Over the physical luminosity block values a dense axis would carry 14,710,139
