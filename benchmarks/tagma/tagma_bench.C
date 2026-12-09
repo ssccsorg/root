@@ -59,38 +59,43 @@
 // machine, the medium and the layer held constant within a comparison.
 //
 //   regime                tool                 result
-//   scan, whole event     tagma_harness.C      1.5x, the delivery layer decides
-//   scan, read path       tagma_harness.C      11-14x, branches off
-//   scan, index only      tagma_harness.C      42x, mapped 54x
-//   scan, compressed      tagma_block_read.C   12.4 s, 572 MB/s, 2.44x smaller
-//   event-selected        tagma_scatter.C      1 request/event, the baseline 683
-//   threads, 8 cores      tagma_mt.C           1 request/event, linear; 11.2x
+//   scan, whole event     tagma_harness.C      1.40x, the delivery layer decides
+//   scan, read path       tagma_harness.C      about 14x, branches off
+//   scan, index only      tagma_harness.C      45x, the index record alone
+//   scan, compressed      tagma_block_read.C   12.5 s, 568 MB/s, 2.44x smaller
+//   event-selected        tagma_scatter.C      2 requests/event, the baseline 683
+//   threads, 8 cores      tagma_mt.C           the store 4.81x, the baseline 5.65x
 //   block size            tagma_compress.C     8 KB blocks: scatter 222 to 16 us
-//   crossover             tagma_rdf_columns.C  about 42 scalar columns
+//   column selection      tagma_rdf_columns.C  0.558 s at two columns, 10.849 at 44
 //   dataset resolve       tagma_dataset_bench.C  no scan; the chain 11.1 s
 //
 // Conclusion
 // ----------
 // The store's win is structural and it lives in event-selected access. A
-// coordinate resolves to a byte offset in one step, so an event costs one
-// request whatever the order, while a TTree re-traverses and pays 683 requests
-// per event when the order is scattered, a superlinear cliff the baseline does
-// not climb with scale: 0.210 s over 500 events against 206 s over 2,000.
+// coordinate resolves to a byte offset in one step, so an event costs two
+// requests whatever the order, while a TTree re-traverses and pays 683 requests
+// per event when the order is scattered. The penalty is a boundary rather than
+// a slope: 0.076 to 0.093 s at 500 and at 1,000 events inside the file's first
+// basket, 204.0 s at 2,000 where the list crosses into a second, because a jump
+// between baskets invalidates the current basket of each of the 1,380 branches.
 // Compression keeps that and shrinks the file, a cache does not rescue the
 // scattered baseline, and the block size trades the scan against scatter.
 //
-// What is not won, and is stated as such. A sequential scan reads 11 to 14
-// times faster, not the 69 times of the scalar projection, because the
-// whole-event read carries the collections and the entry layer costs about 50
+// What is not won, and is stated as such. A sequential scan reads about 14
+// times faster, not the 97 to 103 times of the scalar projection, because the
+// whole-event read carries the collections and the entry layer costs 57.6
 // microseconds per event at single-file scale; over a shard at dataset scale it
 // costs 2.8 times the chain's per-event read and its per-cell cost rises with
-// the walk. A narrow column selection is upstream's to win below
-// about 42 scalar columns. Thread scaling narrows the lead rather than widening
-// it, 14.3 to 11.2 times over eight cores. And O(128), multi-TB, and the remote
-// medium need infrastructure. The 128-core row is not measured but predicted:
-// the per-event request count is media-independent, one for the store against
-// hundreds for the baseline, and the baseline grows superlinearly with the
-// events read, so the tendency holds and only the magnitude needs the machine.
+// the walk. A narrow column selection is upstream's to win: the
+// column-selective reader takes 0.558 s at two columns and 10.849 s at 44,
+// against one whole-record cost on the store whatever the analysis selects.
+// Thread scaling narrows the lead rather than widening it, 14.4 to 12.3 times
+// over eight cores. And O(128), multi-TB, and the remote medium need
+// infrastructure. The 128-core row is not measured but predicted: the per-event
+// request count is media-independent, one or two for the store against hundreds
+// for the baseline, and the baseline's cost jumps at the basket boundary rather
+// than rising with the events read, so the tendency holds and only the
+// magnitude needs the machine.
 //
 // Open fronts (benchmarks/tagma/FRONTS.md): a column-major layout to move the
 // crossover, the delivery layer, and the claims revision.
