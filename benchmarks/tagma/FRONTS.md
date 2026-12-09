@@ -14,7 +14,7 @@ if it were the production number.
 | Compression keeps the read path and shrinks the file | 7,082,290,985 to 2,897,372,849 bytes, 2.444x; the recorded build was 16 bytes smaller and the difference is unattributed (`result/reference.json`, `remeasure_2026_12_08.read_path_on_the_collection_store`) |
 | A read serves only the collections a selection enables | the scalar-only harness row, 4.29 s on the plain collection store against 4.2 s recorded (`remeasure_2026_12_08.collection_store_entry_rows`) |
 | A columnar store reads through the same leaves | the columnar io and tree gtests |
-| The whole state reads in one or two requests whatever the order | `tagma_scatter.C` entry rows: 0.101 s scattered against 0.109 s sequential over 2,000 events, the fields delivered, against the baseline's 202.2 s |
+| The whole state reads in one or two requests whatever the order | `tagma_scatter.C` entry rows: 0.108 s scattered against 0.107 s sequential over 2,000 events, the fields delivered, against the baseline's 204.0 s |
 | A coordinate resolves a dataset without a scan | `tagma_dataset_bench.C`: a run resolves to its shard while the chain scans the run branch, 11.1 s over 38 files |
 
 ### Scattered, event-selected reads
@@ -27,27 +27,27 @@ from the mapping or decompressing the block it falls in, the baseline driving
 
 | order | row | seconds | requests | requests/event |
 | :--- | :--- | ---: | ---: | ---: |
-| sequential | store mapped | 0.010 | 2,000 | 1.00 |
-| sequential | store block | 0.003 | 2,000 | 1.00 |
-| sequential | baseline | 0.601 | 7 | 0.004 |
+| sequential | store mapped | 0.003 | 2,000 | 1.00 |
+| sequential | store block | 0.005 | 2,000 | 1.00 |
+| sequential | baseline | 0.445 | 7 | 0.004 |
 | scattered | store mapped | 0.000 | 2,000 | 1.00 |
-| scattered | store block | 0.445 | 2,000 | 1.00 |
-| scattered | baseline | 206.139 | 1,365,153 | 682.6 |
-| scattered | baseline+cache | 199.311 | 16 | 0.008 |
+| scattered | store block | 0.030 | 2,000 | 1.00 |
+| scattered | baseline | 203.994 | 1,365,153 | 682.6 |
+| scattered | baseline+cache | 200.005 | 16 | 0.008 |
 
 The entry rows settle it at the layer the baseline reads at. Reading the whole
 event, the index record and the slice with the 1,380 field branches delivered,
-costs 0.101 s scattered against 0.109 s sequential over 2,000 events, so the
-store's cost does not move with the order. Against the baseline's 202.2 s over
-the same events that is 2,000 times, payload for payload and delivery for
-delivery, or 345 times for the compressed store, whose read decompresses the
+costs 0.108 s scattered against 0.107 s sequential over 2,000 events, so the
+store's cost does not move with the order. Against the baseline's 204.0 s over
+the same events that is about 1,890 times, payload for payload and delivery for
+delivery, or about 360 times for the compressed store, whose read decompresses the
 8 KB block a record falls in. The win is therefore not in the scan, where the
 store is 12 to 14 times ahead on the read path, but in event-selected access,
 where it is three orders of magnitude at a measured two reads per event.
 
 The cache is not the answer under scatter. A 64 MB `TTreeCache` per file
-collapses the read calls to 16 and leaves the time where it was, 204.0 s against
-202.2, so the scattered cost is the traversal and the decode of every event, not
+collapses the read calls to 16 and leaves the time where it was, 200.0 s against
+204.0, so the scattered cost is the traversal and the decode of every event, not
 the reads, and a cache cannot hold the working set. The store removes that cost
 by addressing, which is the thesis.
 

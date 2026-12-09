@@ -705,6 +705,33 @@
          "collection_store_analysis":
             "not re-taken; the phases_2_6.collection_store analysis rows stand"
       },
+      "scatter": {
+         "tool": "tagma_scatter.C",
+         "note":
+            "2,000 events in list order on the 8 KB block store, one run, the entry rows delivering all 1,380 branches and gated against the baseline on 32 sampled entries with no mismatch",
+         "rows": {
+            "sequential_store_mapped": 0.003,
+            "sequential_store_block": 0.005,
+            "sequential_store_entry": 0.107,
+            "sequential_store_block_entry": 0.185,
+            "sequential_baseline": 0.445,
+            "sequential_baseline_cache": 0.468,
+            "scattered_store_mapped": 0.0,
+            "scattered_store_block": 0.03,
+            "scattered_store_entry": 0.108,
+            "scattered_store_block_entry": 0.569,
+            "scattered_baseline": 203.994,
+            "scattered_baseline_cache": 200.005
+         },
+         "requests": {
+            "scattered_baseline": 1365153,
+            "scattered_baseline_per_event": 682.577,
+            "scattered_baseline_cache": 16,
+            "store_per_event": 2.0
+         },
+         "reading":
+            "the entry rows hold the order: 0.108 s scattered against 0.107 s sequential, against the baseline's 204.0 s, about 1,890 times, and about 360 times for the 8 KB block store. The cache row at 200.0 s leaves the scattered cost where it was, inside 2 percent."
+      },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
          "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35. The baseline, which is the control for the build difference, moved by less than 5 percent, so the platform and the ROOT version do not explain the delta.",
@@ -857,6 +884,7 @@
       },
       "scatter": {
          "tool": "tagma_scatter.C",
+         "superseded_by": "remeasure_2026_12_08.scatter",
          "protocol":
             "2,000 events in list order, same medium, the 8 KB block store, one run; the baseline drives TTree::GetEntry with no branch addresses, so it delivers nothing into analysis variables, and the entry rows deliver all 1,380 field branches, so they are payload-matched and layer-matched with the baseline",
          "gate":
