@@ -68,7 +68,7 @@
 //   event-selected        tagma_scatter.C      2 requests/event, the baseline 683
 //   threads, 8 cores      tagma_mt.C           the store 4.81x, the baseline 5.65x
 //   block size            tagma_compress.C     8 KB blocks: scatter 222 to 16 us
-//   column selection      tagma_rdf_columns.C  0.558 s at two columns, 10.849 at 44
+//   column selection      tagma_rdf_columns.C  the store ahead above 11 columns, 6 mapped
 //   dataset resolve       tagma_dataset_bench.C  no scan; the chain 11.1 s
 //
 // Conclusion
