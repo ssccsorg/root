@@ -11,8 +11,8 @@ if it were the production number.
 | :--- | :--- |
 | O(1) addressing, unchanged APIs, byte-exact reads | the tagma gtests |
 | The read path beats the compressed baseline, on a medium slower than the decompressor | `tagma_block_read.C`: compressed store 12.4 s, 572 MB/s, plain 14.6 s, against 177.4 s. Re-taken, three samples a regime: cold, 12.7 s against 14.7 s; warm, 12.5 s against 1.2 s. The compression advantage belongs to the medium; the rows and their basis are in `result/reference.json` under `remeasure_2026_12_08.read_path_on_the_collection_store` |
-| Compression keeps the read path and shrinks the file | 7,082,290,985 to 2,897,372,833 bytes, 2.44x |
-| A read serves only the collections a selection enables | the scalar-only harness row, 4.2 s on the plain store |
+| Compression keeps the read path and shrinks the file | 7,082,290,985 to 2,897,372,849 bytes, 2.444x; the recorded build was 16 bytes smaller and the difference is unattributed (`result/reference.json`, `remeasure_2026_12_08.read_path_on_the_collection_store`) |
+| A read serves only the collections a selection enables | the scalar-only harness row, 4.29 s on the plain collection store against 4.2 s recorded (`remeasure_2026_12_08.collection_store_entry_rows`) |
 | A columnar store reads through the same leaves | the columnar io and tree gtests |
 | The whole state reads in one or two requests whatever the order | `tagma_scatter.C` entry rows: 0.101 s scattered against 0.109 s sequential over 2,000 events, the fields delivered, against the baseline's 202.2 s |
 | A coordinate resolves a dataset without a scan | `tagma_dataset_bench.C`: a run resolves to its shard while the chain scans the run branch, 11.1 s over 38 files |
@@ -340,6 +340,7 @@ a 10.86 GB uncompressed control, so multi-GB is covered and multi-TB is not.
 ### 3. The remote regime end to end
 
 EOS or XRootD, where the per-request cost the work is aimed at actually shows.
-The store gives one or two requests per event with no cache to thrash, and the
-compressed form keeps the bytes in check, but none of that is measured off a
-local disk yet.
+The 2,000-event remote row is measured (`result/reference.json`,
+`remeasure_2026_12_08.real_remote_2k`): the baseline spends 86 to 130 s of wall
+against 1.6 to 2.3 s of cpu, so the medium is the wall. The end-to-end multi-TB
+run over EOS remains open.

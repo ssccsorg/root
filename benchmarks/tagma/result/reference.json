@@ -262,7 +262,7 @@
    "remeasure_2026_12_08": {
       "tool": "benchmarks/tagma/tagma_bench.C",
       "note":
-         "The full-file rows re-taken after the upstream merge moved the build to ROOT 6.43.01 and after the November read-path change (e28acabf2ce). This section replaces runs.real_same_media_full; no other row of this artifact is superseded, and the controls, RDataFrame, analysis, phases_2_6, step_2_dataset and front_2_columnar sections remain as recorded.",
+         "The rows re-taken after the upstream merge moved the build to ROOT 6.43.01 and after the November read-path change (e28acabf2ce). This section replaces runs.real_same_media_full and runs.real_remote_2k, the read-path and thread rows of phases_2_6, the collection-store entry rows, and the derived ratios those rows carry. The controls, the RDataFrame rows, the analysis rows, step_2_dataset and front_2_columnar are not superseded: the analysis pair is blocked and the others were not re-taken.",
       "branch": "121-tagma-remeasure",
       "commit": "2ddcfc8a919",
       "timestamp": "20261208-131147",
@@ -275,7 +275,9 @@
             "ssl=OFF because the system OpenSSL has no SSL component; LLVM_INCLUDE_DOCS and CLANG_INCLUDE_DOCS forced OFF because upstream deleted the llvm docs directories while the cache defaulted them ON. Neither setting reaches the local file read path.",
          "dataset": "/Users/blackgene/Documents/nanoaod/cms_nanoaod_run2016g_file0.root",
          "uncompressed": "/Users/blackgene/Documents/nanoaod/cms_nanoaod_uncompressed.root",
-         "store": "/Users/blackgene/Documents/nanoaod/tagma_store.bin"
+         "store": "/Users/blackgene/Documents/nanoaod/tagma_store.bin",
+         "collection_store": "/Users/blackgene/Documents/nanoaod/store_coll.bin",
+         "collection_store_compressed": "/Users/blackgene/Documents/nanoaod/store_coll.z.bin"
       },
       "fixture_identity": {
          "method":
@@ -299,7 +301,7 @@
          "warm":
             "tagma_bench reads each local source through the page cache in an untimed pass before the timed pass (warm_cache=1, the default), so every row measures the read path against resident data.",
          "order": "within a run the rows are measured in a fixed order: baseline, baseline_uncomp, coordinate, coordinate+map",
-         "samples": "three consecutive steady-state runs on 2026-12-08 in one session on the merged build; each row is a range over the three runs",
+         "samples": "three consecutive steady-state runs on 2026-12-08 in one session on the merged build, for the rows under rows; the other measurements in this section state their own sample count",
          "checksum": "the served bytes of both coordinate rows match the conversion checksum 233,262,869,086 in every sampled run"
       },
       "samples": [
@@ -510,6 +512,8 @@
             "blocks": 27017,
             "block_bytes": 262144,
             "ratio": 2.444,
+            "size_note":
+               "the rebuilt compressed file is 2,897,372,849 bytes, 16 more than the recorded 2,897,372,833. The payload and the ratio match and the difference is left unattributed.",
             "checksum": 333906101839,
             "conversion_wall_s": 2009.626,
             "compress_wall_s": 80.861
@@ -674,12 +678,8 @@
       },
       "analysis": {
          "status": "not re-taken; the timing of both attempts is retracted",
-         "recorded_rows_standing": {
-            "analysis_baseline_s": 180.3,
-            "analysis_coordinate_s": 123.4,
-            "selected": 20861,
-            "hist_mean": 132.696
-         },
+         "standing_rows":
+            "phases_2_6.collection_store.rows.analysis_baseline and analysis_coordinate; their timing is not re-taken.",
          "attempts": [
             {
                "entries": 2315223,
@@ -709,9 +709,9 @@
       },
       "notes": [
          "Three of the four rows land inside the superseded ranges: the baseline, the uncompressed control and the mapped row. The coordinate row is 35 percent faster than recorded, 2.706 to 2.808 s against 1.758 to 1.814 s.",
-         "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35.",
-         "The baseline row is the control for the build difference, and it moved by less than 5 percent while the coordinate row moved by 35 percent, so the platform and the ROOT version do not explain the coordinate change on their own.",
-         "The reading is a warm-cache reading on one workstation. The remote regime, which the per-request count is aimed at, remains unmeasured and is listed under Needs infrastructure in FRONTS.md."
+         "The mechanism is identified from the code and the row structure rather than by a rebuild. Before e28acabf2ce every event scanned the store-backed field branches to find the collection span, 320 branches in this store against 2,315,223 events, and recomputed that span on each event. The change caches the field range in fTagmaFirstField and fTagmaLastField, invalidated when the branch status changes, and memoizes the slice against it. The rows agree: the bytes served are identical at 5,926,970,880, the checksum matches, cpu falls from 2.70 to 1.78 s, and the mapped row, which shares the field handling but not the read call, improves by 11 percent against the read row's 35. The baseline, which is the control for the build difference, moved by less than 5 percent, so the platform and the ROOT version do not explain the delta.",
+
+         "The rows under rows are warm-cache readings on one workstation. The remote medium is measured separately in real_remote_2k, which carries its own spread, and the read-path rows carry both regimes."
       ]
    },
    "controls": {
@@ -822,6 +822,7 @@
       "collection_store": {
          "tool": "tagma_make_store.C mode 1 and tagma_harness.C",
          "superseded_by": "remeasure_2026_12_08.collection_store_entry_rows",
+         "analysis_rows": "not re-taken; see remeasure_2026_12_08.analysis",
          "fields":
             "974 scalar fields and 406 array fields in 19 collections, every one of the tree's 1,380 leaves, with the leaf types preserved instead of widened to double; index record 1,280 bytes, data region 4,118,805,545 bytes, payload 7,082,290,985 bytes, 2,315,223 events, conversion 1,963.3 s",
          "layer":
@@ -844,6 +845,7 @@
       },
       "compression": {
          "tool": "tagma_compress.C, tagma_block_read.C",
+         "superseded_by": "remeasure_2026_12_08.read_path_on_the_collection_store",
          "blocks": "256 KB blocks, zlib level 1, 27,017 blocks, written in 75.4 s",
          "payload": "7,082,290,985 to 2,897,372,833 bytes, 2.44 times",
          "rows": {
@@ -1008,6 +1010,7 @@
       ]
    },
    "derived_ratios": {
+      "superseded_by": "remeasure_2026_12_08.derived_ratios",
       "baseline_vs_coordinate": [
          66.96,
          69.13
